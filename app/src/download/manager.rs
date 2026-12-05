@@ -429,6 +429,15 @@ impl DownloadManager {
         }
     }
 
+    /// 任务是否已被用户取消（列表里已经是取消态）。
+    fn is_cancelled(&self, id: u64) -> bool {
+        let tasks = self.tasks.lock().unwrap_or_else(|error| error.into_inner());
+        tasks
+            .iter()
+            .find(|task| task.id == id)
+            .is_some_and(|task| task.state == DownloadState::Cancelled)
+    }
+
     /// 把一个任务标记为完成/失败，并在必要时裁剪列表长度。
     fn finish(
         &self,
@@ -698,6 +707,16 @@ impl DownloadManager {
 
         match result {
             Ok(DownloadOutcome::Done { dest, bytes }) => {
+                // 用户在这期间取消了：文件已经下完（标签可能也写完了），
+                // 但这次下载不该按成功记账——列表里已经是取消态，
+                // 再记一笔成功、再发一条「下载完成」、再传 WebDAV 都对不上。
+                if self.is_cancelled(id) {
+                    tracing::info!(
+                        "download cancelled after tagging, file kept without being recorded: {}",
+                        dest.display()
+                    );
+                    return;
+                }
                 self.finish(id, DownloadState::Done, None, bytes, Some(dest.clone()));
                 self.record_song(&song, DownloadStatus::Done, Some(&dest), None);
                 tracing::info!(
