@@ -87,31 +87,61 @@ impl SyncControl {
 }
 
 /// 远端集合相对当前缓存的差异统计。
-fn diff_against_cache(source: SourceId, remote: &[SyncCollection]) -> (usize, usize, usize) {
-    crate::remote_cache::with_source(source, |cached| {
-        let cached_by_id: HashMap<&str, &SyncCollection> =
-            cached.iter().map(|item| (item.id.as_str(), item)).collect();
-        let mut added = 0;
-        let mut updated = 0;
-        for collection in remote {
-            match cached_by_id.get(collection.id.as_str()) {
-                None => added += 1,
-                Some(existing)
-                    if existing.songs.len() != collection.songs.len()
-                        || existing.name != collection.name =>
-                {
-                    updated += 1
-                }
-                Some(_) => {}
-            }
+fn diff_against_cache(
+    source: SourceId,
+    remote: &[SyncCollection],
+    favorites: &[SyncCollection],
+) -> (usize, usize, usize) {
+    crate::remote_cache::with_source(source, |cached| diff_counts(cached, remote, favorites))
+        .unwrap_or((remote.len(), 0, 0))
+}
+
+/// 缓存相对远端的变化数：普通歌单里新增与更新的条数，以及缓存里已不在远端的条数。
+///
+/// 缓存里同时存着普通歌单与红心，所以「移除」要把红心也算进远端集合里比；
+/// 否则红心每次都被当成一条已移除的歌单。
+fn diff_counts(
+    cached: &[SyncCollection],
+    remote: &[SyncCollection],
+    favorites: &[SyncCollection],
+) -> (usize, usize, usize) {
+    let cached_by_id: HashMap<&str, &SyncCollection> =
+        cached.iter().map(|item| (item.id.as_str(), item)).collect();
+    let mut added = 0;
+    let mut updated = 0;
+    for collection in remote {
+        match cached_by_id.get(collection.id.as_str()) {
+            None => added += 1,
+            Some(existing) if collection_changed(existing, collection) => updated += 1,
+            Some(_) => {}
         }
-        let removed = cached
+    }
+    let removed = cached
+        .iter()
+        .filter(|existing| {
+            !remote
+                .iter()
+                .chain(favorites)
+                .any(|collection| collection.id == existing.id)
+        })
+        .count();
+    (added, updated, removed)
+}
+
+/// 缓存里同 id 的那一份相对远端是否有变化：改名，或歌曲序列（来源 + id）不同。
+///
+/// 只比歌曲数会把「换了几首、总数不变」或「顺序变了」的歌单判成相同：
+/// 预览显示「相同」，而同步其实会改写缓存里的这一份。
+fn collection_changed(cached: &SyncCollection, remote: &SyncCollection) -> bool {
+    cached.name != remote.name || !same_songs(&cached.songs, &remote.songs)
+}
+
+fn same_songs(cached: &[SongInfo], remote: &[SongInfo]) -> bool {
+    cached.len() == remote.len()
+        && cached
             .iter()
-            .filter(|existing| !remote.iter().any(|collection| collection.id == existing.id))
-            .count();
-        (added, updated, removed)
-    })
-    .unwrap_or((remote.len(), 0, 0))
+            .zip(remote)
+            .all(|(cached, remote)| cached.source == remote.source && cached.id == remote.id)
 }
 
 pub fn kind_label(kind: SyncCollectionKind) -> &'static str {
@@ -130,12 +160,7 @@ fn diff_rows(source: SourceId, set: &SyncCollectionSet) -> Vec<PlaylistDiff> {
                 let existing = cached.iter().find(|item| item.id == collection.id);
                 let status = match existing {
                     None => "新增",
-                    Some(item)
-                        if item.songs.len() != collection.songs.len()
-                            || item.name != collection.name =>
-                    {
-                        "更新"
-                    }
+                    Some(item) if collection_changed(item, collection) => "更新",
                     Some(_) => "相同",
                 };
                 PlaylistDiff {
@@ -200,7 +225,7 @@ pub async fn preview_source(
         .chain(set.favorites.iter())
         .map(|collection| collection.songs.len())
         .sum();
-    let (added, updated, removed) = diff_against_cache(source, &set.playlists);
+    let (added, updated, removed) = diff_against_cache(source, &set.playlists, &set.favorites);
     Ok(NeteaseSyncPreview {
         playlists: set.playlists.len(),
         favorites: set.favorites.len(),
@@ -237,7 +262,7 @@ pub async fn sync_source_with_control(
         .chain(set.favorites.iter())
         .map(|collection| collection.songs.len())
         .sum();
-    let (added, updated, removed) = diff_against_cache(source, &set.playlists);
+    let (added, updated, removed) = diff_against_cache(source, &set.playlists, &set.favorites);
 
     control.set_total(songs);
     if control.is_cancelled() {
@@ -446,4 +471,117 @@ pub async fn push_execute(
             .map(|f| (f.song, f.artist, f.reason))
             .collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn song(source: SourceId, id: &str) -> SongInfo {
+        SongInfo::new(
+            id.to_string(),
+            source,
+            format!("歌 {id}"),
+            "歌手".to_string(),
+        )
+    }
+
+    fn collection(name: &str, songs: Vec<SongInfo>) -> SyncCollection {
+        SyncCollection {
+            kind: SyncCollectionKind::Playlist,
+            id: "list".to_string(),
+            name: name.to_string(),
+            source: SourceId::Wy,
+            songs,
+        }
+    }
+
+    fn pair() -> (SyncCollection, SyncCollection) {
+        (
+            collection(
+                "歌单",
+                vec![song(SourceId::Wy, "1"), song(SourceId::Wy, "2")],
+            ),
+            collection(
+                "歌单",
+                vec![song(SourceId::Wy, "1"), song(SourceId::Wy, "2")],
+            ),
+        )
+    }
+
+    #[test]
+    fn the_same_songs_in_the_same_order_are_unchanged() {
+        let (cached, remote) = pair();
+        assert!(!collection_changed(&cached, &remote));
+    }
+
+    #[test]
+    fn a_different_song_count_is_a_change() {
+        let (cached, remote) = pair();
+        let remote = collection("歌单", remote.songs[..1].to_vec());
+        assert!(collection_changed(&cached, &remote));
+    }
+
+    #[test]
+    fn a_swapped_song_at_the_same_count_is_a_change() {
+        let (cached, _) = pair();
+        let remote = collection(
+            "歌单",
+            vec![song(SourceId::Wy, "1"), song(SourceId::Wy, "3")],
+        );
+        assert!(collection_changed(&cached, &remote));
+    }
+
+    #[test]
+    fn a_reordered_collection_is_a_change() {
+        let (cached, mut remote) = pair();
+        remote.songs.swap(0, 1);
+        assert!(collection_changed(&cached, &remote));
+    }
+
+    #[test]
+    fn a_song_reported_by_another_source_is_a_change() {
+        let (cached, _) = pair();
+        let remote = collection(
+            "歌单",
+            vec![song(SourceId::Tx, "1"), song(SourceId::Wy, "2")],
+        );
+        assert!(collection_changed(&cached, &remote));
+    }
+
+    #[test]
+    fn a_renamed_collection_is_a_change() {
+        let (cached, remote) = pair();
+        let remote = collection("新名字", remote.songs);
+        assert!(collection_changed(&cached, &remote));
+    }
+
+    fn favorites() -> SyncCollection {
+        let mut favorites = collection("我喜欢的音乐", vec![song(SourceId::Wy, "9")]);
+        favorites.kind = SyncCollectionKind::Favorites;
+        favorites.id = "fav".to_string();
+        favorites
+    }
+
+    #[test]
+    fn favorites_still_on_the_remote_are_not_removed() {
+        let cached = vec![collection("歌单", vec![]), favorites()];
+        let remote = vec![collection("歌单", vec![])];
+        assert_eq!(diff_counts(&cached, &remote, &[favorites()]), (0, 0, 0));
+    }
+
+    #[test]
+    fn a_playlist_missing_from_the_remote_is_removed() {
+        let cached = vec![collection("歌单", vec![]), favorites()];
+        assert_eq!(diff_counts(&cached, &[], &[favorites()]), (0, 0, 1));
+    }
+
+    #[test]
+    fn counts_added_and_updated_playlists() {
+        let cached = vec![collection("歌单", vec![song(SourceId::Wy, "1")])];
+        let mut fresh = collection("新歌单", vec![]);
+        fresh.id = "fresh".to_string();
+        let remote = vec![collection("歌单", vec![song(SourceId::Wy, "2")]), fresh];
+        assert_eq!(diff_counts(&cached, &remote, &[]), (1, 1, 0));
+    }
 }
