@@ -322,7 +322,7 @@ async fn send_linux_notification(
 ) -> zbus::Result<u32> {
     use std::collections::HashMap;
 
-    use zbus::zvariant::OwnedValue;
+    use zbus::OwnedVariant;
 
     let proxy = zbus::Proxy::new(
         connection,
@@ -339,7 +339,7 @@ async fn send_linux_notification(
         0
     };
     let actions: Vec<String> = Vec::new();
-    let hints: HashMap<String, OwnedValue> = HashMap::new();
+    let hints: HashMap<String, OwnedVariant> = HashMap::new();
 
     proxy
         .call(

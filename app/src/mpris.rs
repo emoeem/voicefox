@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use zbus::object_server::SignalEmitter;
-use zbus::zvariant::{OwnedObjectPath, Value};
+use zbus::{OwnedObjectPath, Variant};
 
 use crate::media_session::{MediaCommand, MediaHandle, MediaSnapshot};
 
@@ -32,10 +32,12 @@ pub async fn start() -> anyhow::Result<(
         "org.mpris.MediaPlayer2.voicefox.instance{}",
         std::process::id()
     );
-    let connection = zbus::connection::Builder::session()?
-        .serve_at(MPRIS_PATH, root)?
-        .serve_at(MPRIS_PATH, player)?
-        .name(bus_name)?
+    // zbus 6：Builder 上的 serve_at / name 不再返回 Result，非法路径与名称
+    // 统一由 build() 报错。
+    let connection = zbus::connection::Builder::session()
+        .serve_at(MPRIS_PATH, root)
+        .serve_at(MPRIS_PATH, player)
+        .name(bus_name)
         .build()
         .await?;
 
@@ -177,7 +179,7 @@ impl MprisPlayer {
     }
 
     #[zbus(property)]
-    fn metadata(&self) -> HashMap<String, Value<'static>> {
+    fn metadata(&self) -> HashMap<String, Variant<'static>> {
         let mut values = HashMap::new();
         // "/" 是 MPRIS 规范里的合法 trackid 占位；展开常量避免在 zbus 错误
         // 路径里再埋一个 unwrap。
@@ -185,41 +187,41 @@ impl MprisPlayer {
             OwnedObjectPath::try_from(self.state.track_path.clone()).unwrap_or_else(|_| {
                 OwnedObjectPath::try_from("/").expect("static \"/\" is a valid object path")
             });
-        values.insert("mpris:trackid".to_string(), Value::new(track_path));
+        values.insert("mpris:trackid".to_string(), Variant::new(track_path));
         if self.state.duration_micros > 0 {
             values.insert(
                 "mpris:length".to_string(),
-                Value::new(self.state.duration_micros),
+                Variant::new(self.state.duration_micros),
             );
         }
         if !self.state.art_url.is_empty() {
             values.insert(
                 "mpris:artUrl".to_string(),
-                Value::new(self.state.art_url.clone()),
+                Variant::new(self.state.art_url.clone()),
             );
         }
         if !self.state.title.is_empty() {
             values.insert(
                 "xesam:title".to_string(),
-                Value::new(self.state.title.clone()),
+                Variant::new(self.state.title.clone()),
             );
         }
         if !self.state.artist.is_empty() {
             values.insert(
                 "xesam:artist".to_string(),
-                Value::new(vec![self.state.artist.clone()]),
+                Variant::new(vec![self.state.artist.clone()]),
             );
         }
         if !self.state.album.is_empty() {
             values.insert(
                 "xesam:album".to_string(),
-                Value::new(self.state.album.clone()),
+                Variant::new(self.state.album.clone()),
             );
         }
         if !self.state.source_url.is_empty() {
             values.insert(
                 "xesam:url".to_string(),
-                Value::new(self.state.source_url.clone()),
+                Variant::new(self.state.source_url.clone()),
             );
         }
         values
