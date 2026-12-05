@@ -265,6 +265,8 @@ pub async fn sync_source_with_control(
     let (added, updated, removed) = diff_against_cache(source, &set.playlists, &set.favorites);
 
     control.set_total(songs);
+    // 取消只在写缓存之前判一次：写完之后再报「已取消」，缓存其实已经被改过，
+    // 界面说没同步、数据却变了，比不响应取消更糟。
     if control.is_cancelled() {
         return Err("同步已取消".into());
     }
@@ -276,10 +278,8 @@ pub async fn sync_source_with_control(
         crate::remote_cache::merge(source, all);
     }
 
+    // 写入是瞬时的，这里只把进度条推到 100%，不再有中途取消的出口。
     for collection in crate::remote_cache::all(source) {
-        if control.is_cancelled() {
-            return Err("同步已取消".into());
-        }
         for _ in &collection.songs {
             control.inc();
         }
