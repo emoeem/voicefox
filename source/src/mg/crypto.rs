@@ -158,13 +158,22 @@ fn decompress_containers(data: &[u8]) -> Vec<Vec<u8>> {
     results
 }
 
-fn read_compressed(mut reader: impl Read) -> Option<Vec<u8>> {
+/// 解压后最多接受多少字节。
+///
+/// 歌词与封面都是几十 KB 的量级；这里只是给解压炸弹画一条线，超出的响应按
+/// 解析失败处理，而不是把内存吃满。
+const MAX_DECOMPRESSED: u64 = 8 * 1024 * 1024;
+
+fn read_compressed(reader: impl Read) -> Option<Vec<u8>> {
     let mut decoded = Vec::new();
-    reader
-        .read_to_end(&mut decoded)
-        .ok()
-        .filter(|_| !decoded.is_empty())
-        .map(|_| decoded)
+    // `take` 让解压器在超过上限时停止产出；读到的长度达到上限就认定这条容器
+    // 不是我们要的文本（也可能是炸弹），交给下一个解压器试。
+    let mut limited = reader.take(MAX_DECOMPRESSED);
+    limited.read_to_end(&mut decoded).ok()?;
+    if decoded.is_empty() || decoded.len() as u64 >= MAX_DECOMPRESSED {
+        return None;
+    }
+    Some(decoded)
 }
 
 fn decode_text(data: &[u8]) -> Option<String> {
@@ -267,6 +276,22 @@ fn mix(previous: i64, next: i64, sum: i64, key: i64) -> i64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_huge_compressed_payload_is_refused() {
+        // 20 MB 全零压成几十 KB：解压不设上限时单次歌词/封面解析就能吃掉内存。
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        let chunk = vec![0u8; 1024 * 1024];
+        for _ in 0..20 {
+            std::io::Write::write_all(&mut encoder, &chunk).expect("写压缩流");
+        }
+        let bomb = encoder.finish().expect("收尾压缩流");
+        assert!(bomb.len() < 1024 * 1024, "炸弹本身应该远小于解压结果");
+        assert!(
+            super::decompress_containers(&bomb).is_empty(),
+            "超过上限的容器不该被当成歌词解出来"
+        );
+    }
+
     use std::io::Write;
 
     use flate2::Compression;
