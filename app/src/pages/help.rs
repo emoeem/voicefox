@@ -154,11 +154,12 @@ impl HelpPage {
     }
 
     fn line_count(&self) -> usize {
+        // 渲染时每节是「空行 + 标题 + 条目 + 空行」共 entries + 3 行（见 render），
+        // 这里再补 sections.len() 会让总数偏大、clamp 放过去之后滚出一屏空白。
         self.sections
             .iter()
             .map(|section| section.entries.len() + 3)
             .sum::<usize>()
-            + self.sections.len()
     }
 }
 
@@ -241,5 +242,23 @@ mod tests {
     fn scroll_clamps_to_content() {
         assert_eq!(clamp_scroll(100, 10, 5), 5);
         assert_eq!(clamp_scroll(2, 10, 5), 2);
+    }
+}
+
+#[cfg(test)]
+mod line_count_tests {
+    use super::*;
+
+    #[test]
+    fn the_line_count_matches_what_render_emits() {
+        // render 每节固定多出「空行 + 空行」两行，加标题就是 entries + 3。
+        let config = KeybindingConfig::default();
+        let page = HelpPage::from_config(&config, 10, 3);
+        let expected: usize = page
+            .sections
+            .iter()
+            .map(|section| section.entries.len() + 3)
+            .sum();
+        assert_eq!(page.line_count(), expected);
     }
 }

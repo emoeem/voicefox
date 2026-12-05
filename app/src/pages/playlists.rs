@@ -434,7 +434,13 @@ impl PlaylistsPage {
         if self.selected_playlist.is_some() {
             return;
         }
-        let generation = ctx.storage.generation();
+        // Account scope 的数据来自 remote_cache，用本地 storage 的 generation
+        // 当版本号的话，远程同步完它不会变，列表就一直是旧的（新歌单不出现、
+        // 改名和计数都不更新）。哪一份数据就配哪一个计数器。
+        let generation = match self.current_scope() {
+            Some(PlaylistScope::Account(_)) => crate::remote_cache::generation(),
+            _ => ctx.storage.generation(),
+        };
         // scope 切换会把 list_loaded 置回 false，强制重建一次
         if self.list_loaded && generation == self.last_synced_generation {
             return;

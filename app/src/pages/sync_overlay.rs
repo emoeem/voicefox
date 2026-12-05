@@ -232,8 +232,14 @@ impl SyncOverlay {
         };
         // 收藏没有「新建歌单」虚项，光标只在真实目标之间移动。
         let total = push.targets.len() + usize::from(!push.local.is_favorites);
+        // 远端一个歌单都没有（新账号推收藏）时 total 是 0：rem_euclid 除零会
+        // panic，而 `try_from(0).unwrap_or(1)` 兜不住——它拿到的是 Ok(0)。
+        if total == 0 {
+            push.selected = 0;
+            return;
+        }
         let current = isize::try_from(push.selected).unwrap_or(0);
-        push.selected = (current + delta).rem_euclid(isize::try_from(total).unwrap_or(1)) as usize;
+        push.selected = (current + delta).rem_euclid(total as isize) as usize;
     }
 
     /// 当前光标是否停在「新建歌单」虚项上。
@@ -622,5 +628,97 @@ async fn spawn_plan(state: Arc<Mutex<SyncUiState>>, target: PushTargetOption) {
             s.error = Some(error);
             s.phase = SyncPhase::Failed;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn a_favorites_push_without_remote_targets() -> SyncOverlay {
+        let overlay = SyncOverlay::new();
+        {
+            let mut state = overlay.state.lock().expect("锁");
+            state.phase = SyncPhase::PushPick;
+            state.push = Some(PushUiState {
+                local: LocalPushCollection {
+                    name: "我喜欢的音乐".to_string(),
+                    songs: Vec::new(),
+                    is_favorites: true,
+                },
+                targets: Vec::new(),
+                selected: 0,
+                plan: None,
+                report: None,
+            });
+        }
+        overlay
+    }
+
+    #[test]
+    fn moving_the_cursor_with_no_remote_target_does_not_panic() {
+        // 新账号在网易云侧一个歌单都没有：收藏推送的候选目标是空的，
+        // 此时 total == 0，旧代码 rem_euclid(0) 直接 panic。
+        let overlay = a_favorites_push_without_remote_targets();
+        overlay.push_move(1);
+        overlay.push_move(-1);
+        let state = overlay.state.lock().expect("锁");
+        assert_eq!(state.push.as_ref().map(|push| push.selected), Some(0));
+    }
+
+    #[test]
+    fn the_cursor_wraps_between_real_targets() {
+        let overlay = SyncOverlay::new();
+        {
+            let mut state = overlay.state.lock().expect("锁");
+            state.push = Some(PushUiState {
+                local: LocalPushCollection {
+                    name: "通勤".to_string(),
+                    songs: Vec::new(),
+                    is_favorites: false,
+                },
+                targets: vec![
+                    PushTargetOption {
+                        kind: SyncCollectionKind::Playlist,
+                        id: "1".to_string(),
+                        name: "甲".to_string(),
+                        song_count: 0,
+                    },
+                    PushTargetOption {
+                        kind: SyncCollectionKind::Playlist,
+                        id: "2".to_string(),
+                        name: "乙".to_string(),
+                        song_count: 0,
+                    },
+                ],
+                selected: 0,
+                plan: None,
+                report: None,
+            });
+        }
+        overlay.push_move(1);
+        assert_eq!(
+            overlay
+                .state
+                .lock()
+                .expect("锁")
+                .push
+                .as_ref()
+                .unwrap()
+                .selected,
+            1
+        );
+        overlay.push_move(2);
+        assert_eq!(
+            overlay
+                .state
+                .lock()
+                .expect("锁")
+                .push
+                .as_ref()
+                .unwrap()
+                .selected,
+            0
+        );
     }
 }
