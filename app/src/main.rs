@@ -1517,6 +1517,28 @@ fn main() -> anyhow::Result<()> {
     result
 }
 
+/// 把配置里影响搜索页的几项同步给搜索页。
+///
+/// 以前这步只挂在设置页按 g / w / z / K 的分支里：在设置页用方向键改音源
+/// 启停、改页面步长，或者改完直接切回搜索页，搜索页读到的仍是启动时的值。
+fn sync_search_preferences(
+    ctx: &AppContext,
+    search_page: &std::sync::Mutex<pages::search::SearchPage>,
+) {
+    let config = ctx.config.read().unwrap_or_else(|e| e.into_inner());
+    search_page
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .set_preferences(
+            config.ui.aggregate_search,
+            config.source.default,
+            config.ui.wrap_navigation,
+            config.ui.scroll_amount,
+            config.ui.page_step,
+            &config.source.enabled,
+        );
+}
+
 fn init_logging(level: &str, config_path: &Path) {
     use tracing_subscriber::fmt::writer::BoxMakeWriter;
 
@@ -3111,6 +3133,10 @@ fn run_app(
                 && let Some(tab) = pages::sidebar::handle_input(&key)
             {
                 active_tab = tab;
+                // 设置页可能刚刚改过音源启停/页面步长，切回搜索页前同步一次。
+                if tab == NavTab::Search {
+                    sync_search_preferences(&ctx, &search_page);
+                }
                 needs_render = true;
                 continue;
             }
@@ -3633,21 +3659,9 @@ fn run_app(
                     ) {
                         let _ = action_tx.send(action);
                     } else {
-                        // 'z' 切换滚动步长；'j' 在设置页无功能，属死键，移除
-                        if matches!(key.code, KeyCode::Char('g' | 'w' | 'z' | 'K')) {
-                            let config = ctx.config.read().unwrap_or_else(|e| e.into_inner());
-                            search_page
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .set_preferences(
-                                    config.ui.aggregate_search,
-                                    config.source.default,
-                                    config.ui.wrap_navigation,
-                                    config.ui.scroll_amount,
-                                    config.ui.page_step,
-                                    &config.source.enabled,
-                                );
-                        }
+                        // 任何一次设置页按键之后都同步：改音源启停、页面步长
+                        // 用的是方向键和回车，不是那四个字母键。
+                        sync_search_preferences(&ctx, &search_page);
                         execute_action(
                             action,
                             &ctx,
