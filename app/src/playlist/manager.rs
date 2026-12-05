@@ -7,8 +7,6 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use lx_core::events::InsertPosition;
 use lx_core::model::song::SongInfo;
-use rand::SeedableRng;
-use rand::rngs::StdRng;
 
 use crate::playlist::mode::PlayMode;
 use crate::playlist::shuffle::{ABSENT_CAP, ShuffleScheduler, ShuffleState, SongKey};
@@ -55,7 +53,7 @@ impl PlaylistManager {
             play_mode: Mutex::new(play_mode),
             consecutive_failures: Mutex::new(0),
             shuffle: Mutex::new(ShuffleScheduler::new(
-                StdRng::from_entropy(),
+                rand::make_rng(),
                 play_mode == PlayMode::Random,
             )),
             shuffle_saved: AtomicU64::new(0),
@@ -493,8 +491,7 @@ impl PlaylistManager {
     ///
     /// 返回状态是否可用。歌曲集合随后由恢复的队列同步。
     pub fn restore_shuffle(&self, state: ShuffleState) -> bool {
-        let Some(mut scheduler) = ShuffleScheduler::from_state(state, StdRng::from_entropy())
-        else {
+        let Some(mut scheduler) = ShuffleScheduler::from_state(state, rand::make_rng()) else {
             return false;
         };
         let saved = scheduler.revision();
