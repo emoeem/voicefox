@@ -52,7 +52,7 @@ md-5 = "0.10"
 sha1 = "0.10"
 sha2 = "0.10"
 aes = "0.8"
-base64 = "0.22"
+base64 = "0.23"
 rand = "0.8"
 urlencoding = "2"
 

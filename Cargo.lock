@@ -2130,7 +2130,7 @@ dependencies = [
  "aes 0.8.4",
  "anyhow",
  "async-trait",
- "base64 0.22.1",
+ "base64 0.23.1",
  "cbc",
  "cue-rw",
  "directories",
@@ -4652,7 +4652,7 @@ name = "voicefox-app"
 version = "0.9.1"
 dependencies = [
  "anyhow",
- "base64 0.22.1",
+ "base64 0.23.1",
  "block2",
  "chrono",
  "clap",
