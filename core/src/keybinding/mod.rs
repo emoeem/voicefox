@@ -808,7 +808,11 @@ impl KeybindingResolver {
     /// 从配置创建解析器
     pub fn from_config(config: &KeybindingConfig) -> Self {
         let mut global = HashMap::new();
-        for (action, key_str) in &config.global {
+        // 同一键位绑定了多个动作时，谁胜出必须每次一致：按动作名排序后再插入，
+        // 让「后者」有确定含义。直接遍历 HashMap 会让胜出者随哈希种子变化。
+        let mut entries: Vec<(&Action, &String)> = config.global.iter().collect();
+        entries.sort_by_key(|(action, _)| format!("{action:?}"));
+        for (action, key_str) in entries {
             match parse_keybinding(key_str) {
                 Some(binding) => {
                     if let Some(previous) = global.insert(binding, *action) {
@@ -824,7 +828,9 @@ impl KeybindingResolver {
         let mut pages = HashMap::new();
         for (page_name, page_bindings) in &config.pages {
             let mut page_map = HashMap::new();
-            for (action, key_str) in page_bindings {
+            let mut entries: Vec<(&Action, &String)> = page_bindings.iter().collect();
+            entries.sort_by_key(|(action, _)| format!("{action:?}"));
+            for (action, key_str) in entries {
                 match parse_keybinding(key_str) {
                     Some(binding) => {
                         if let Some(previous) = page_map.insert(binding, *action) {
@@ -1040,6 +1046,37 @@ mod tests {
     fn parse_f_key() {
         let b = parse_keybinding("F5").unwrap();
         assert_eq!(b.code, KeyCode::F(5));
+    }
+
+    #[test]
+    fn a_conflict_on_one_key_resolves_the_same_way_every_run() {
+        // 六个动作抢同一个键位时，胜出者不能取决于 HashMap 的迭代顺序。
+        // 按动作名排序插入后，「后者」有确定含义：名字最大的那个动作为准。
+        let contenders = [
+            Action::GlobalQuit,
+            Action::GlobalPlayPause,
+            Action::GlobalNextTrack,
+            Action::GlobalPrevTrack,
+            Action::GlobalVolumeUp,
+            Action::GlobalVolumeDown,
+        ];
+        let mut config = KeybindingConfig::default();
+        for action in contenders {
+            config.global.insert(action, "q".to_string());
+        }
+        let expected = contenders
+            .into_iter()
+            .max_by_key(|action| format!("{action:?}"))
+            .expect("至少一个候选");
+        let event = KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE);
+        for round in 0..64 {
+            let resolver = KeybindingResolver::from_config(&config);
+            assert_eq!(
+                resolver.resolve_global(&event),
+                Some(expected),
+                "第 {round} 次构建解析出了不同动作"
+            );
+        }
     }
 
     #[test]
