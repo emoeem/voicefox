@@ -85,11 +85,11 @@ cbc = { version = "0.2", features = ["alloc"] }
 regex = "1"
 
 # Local music
-lofty = "0.22"
+lofty = "0.25"
 walkdir = "2"
 notify = "9.0"
 # Pure-Rust CUE sheet reader/writer (MIT/Apache-2.0).
-cue-rw = "0.2.1"
+cue-rw = "0.3"
 
 # Playback
 libmpv2 = { version = "7.0.1", default-features = false }

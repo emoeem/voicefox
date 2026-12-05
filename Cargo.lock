@@ -798,6 +798,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cue-rw"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e2308a5b919c00685264acf51e9bf683e194637bbf8763f1da36883fc0652dfd"
+dependencies = [
+ "bitflags 2.13.2",
+ "num-rational",
+ "thiserror 1.0.69",
+]
+
+[[package]]
 name = "darling"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2088,9 +2099,24 @@ dependencies = [
  "byteorder",
  "data-encoding",
  "flate2",
- "lofty_attr",
+ "lofty_attr 0.11.1",
  "log",
- "ogg_pager",
+ "ogg_pager 0.7.2",
+ "paste",
+]
+
+[[package]]
+name = "lofty"
+version = "0.25.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "35d45c446382e04663705aa8e786157f64ef1fa85755d410121ffbf08f54b0db"
+dependencies = [
+ "byteorder",
+ "data-encoding",
+ "flate2",
+ "lofty_attr 0.13.0",
+ "log",
+ "ogg_pager 0.8.0",
  "paste",
 ]
 
@@ -2103,6 +2129,17 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "lofty_attr"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fdbca1b60ba7cea959ffc84ac27f3dbdbacd6dfda168c7eabbc00e48654bb9fd"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -2173,14 +2210,14 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "cbc",
- "cue-rw",
+ "cue-rw 0.3.0",
  "directories",
  "dirs",
  "encoding_rs",
  "flate2",
  "hex",
  "image",
- "lofty",
+ "lofty 0.25.5",
  "lx-core",
  "md-5 0.11.0",
  "musid-dli",
@@ -2421,13 +2458,13 @@ dependencies = [
  "aes 0.8.4",
  "async-trait",
  "base64 0.22.1",
- "cue-rw",
+ "cue-rw 0.2.1",
  "encoding_rs",
  "flate2",
  "futures",
  "hex",
  "image",
- "lofty",
+ "lofty 0.22.4",
  "lyrics-helper",
  "md-5 0.10.6",
  "regex",
@@ -2703,6 +2740,15 @@ name = "ogg_pager"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d36b1d6964c3ac92b7aea701057e02b6b91143d70d83b20abf75a231a3c0216"
+dependencies = [
+ "byteorder",
+]
+
+[[package]]
+name = "ogg_pager"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "166611b491f939446e64c6be930843a31eb8e6798204ec3e9f57e084c18e7446"
 dependencies = [
  "byteorder",
 ]
@@ -4829,7 +4875,7 @@ dependencies = [
  "hex",
  "image",
  "libc",
- "lofty",
+ "lofty 0.25.5",
  "lx-core",
  "lx-lyric",
  "lx-player",
@@ -4901,7 +4947,7 @@ dependencies = [
  "dirs",
  "hex",
  "image",
- "lofty",
+ "lofty 0.25.5",
  "lx-core",
  "lx-lyric",
  "lx-player",

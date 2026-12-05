@@ -6,7 +6,7 @@ use std::path::Path;
 use lofty::config::WriteOptions;
 use lofty::file::{AudioFile, FileType, TaggedFileExt};
 use lofty::picture::Picture;
-use lofty::tag::{Accessor, ItemKey, Tag};
+use lofty::tag::{Accessor, ItemKey, Tag, TagType};
 
 use lx_core::model::song::SongInfo;
 use lx_core::model::source::{AudioProperties, Quality};
@@ -34,7 +34,9 @@ pub fn write_metadata(path: &Path, edit: &MetadataEdit) -> Result<(), String> {
 
     if tagged.primary_tag_mut().is_none() {
         let tag_type = tagged.primary_tag_type();
-        if !tagged.supports_tag_type(tag_type) {
+        // lofty 0.25 去掉了 TaggedFile::supports_tag_type，能力查询挪到
+        // FileType::tag_support：只看「能不能写」。
+        if !tagged.file_type().tag_support(tag_type).is_writable() {
             return Err(format!("{} 不支持写入标签", path.display()));
         }
         tagged.insert_tag(Tag::new(tag_type));
@@ -59,7 +61,16 @@ pub fn write_metadata(path: &Path, edit: &MetadataEdit) -> Result<(), String> {
     if let Some(lyrics) = edit.lyrics.as_ref()
         && !lyrics.trim().is_empty()
     {
-        tag.insert_text(ItemKey::Lyrics, lyrics.clone());
+        // lofty 0.25 起 ItemKey::Lyrics 在 ID3v2 里被直接拒收（同步歌词是
+        // 二进制 SYLT 帧，只能走 SynchronizedTextFrame），USLT 对应的是
+        // UnsyncLyrics；Vorbis / MP4 则仍然认 Lyrics。选错键不会报错，
+        // 只是 insert_text 返回 false、歌词静默丢掉。
+        let key = if tag.tag_type() == TagType::Id3v2 {
+            ItemKey::UnsyncLyrics
+        } else {
+            ItemKey::Lyrics
+        };
+        tag.insert_text(key, lyrics.clone());
     }
 
     tagged
@@ -183,7 +194,10 @@ pub fn read_embedded_lyric(path: &Path) -> Result<Option<String>, String> {
 }
 
 fn embedded_lyric_from_tag(tag: &Tag) -> Option<String> {
-    tag.get_strings(&ItemKey::Lyrics)
+    // ID3v2 的 USLT 存成 UnsyncLyrics，Vorbis / MP4 存成 Lyrics：两个键都看，
+    // 先看通用的那个。
+    tag.get_strings(ItemKey::Lyrics)
+        .chain(tag.get_strings(ItemKey::UnsyncLyrics))
         .map(str::trim)
         .find(|lyric| !lyric.is_empty())
         .map(ToOwned::to_owned)
@@ -362,12 +376,20 @@ mod tests {
 
     #[test]
     fn reads_and_trims_embedded_lyric() {
-        let mut tag = Tag::new(TagType::Id3v2);
-        tag.insert_text(ItemKey::Lyrics, " \n[00:01.00]歌词\n ".to_string());
+        // ID3v2 只收 UnsyncLyrics（USLT），Vorbis 收 Lyrics；两种容器都要读到。
+        let mut id3 = Tag::new(TagType::Id3v2);
+        assert!(id3.insert_text(ItemKey::UnsyncLyrics, " \n[00:01.00]歌词\n ".to_string()));
+
+        let mut vorbis = Tag::new(TagType::VorbisComments);
+        assert!(vorbis.insert_text(ItemKey::Lyrics, " \n[00:02.00]歌词\n ".to_string()));
 
         assert_eq!(
-            embedded_lyric_from_tag(&tag).as_deref(),
+            embedded_lyric_from_tag(&id3).as_deref(),
             Some("[00:01.00]歌词")
+        );
+        assert_eq!(
+            embedded_lyric_from_tag(&vorbis).as_deref(),
+            Some("[00:02.00]歌词")
         );
     }
 

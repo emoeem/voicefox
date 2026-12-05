@@ -351,7 +351,7 @@ fn read_cue_tracks_with_crate(path: &Path, cue: &CUEFile) -> Result<Vec<LocalSon
         let mut song = base.clone();
         let number = format!("{:02}", index + 1);
         song.id = format!("{}#{}", path.to_string_lossy(), number);
-        let title = decode_cue_text(&track.title);
+        let title = decode_cue_text(track.title.as_deref().unwrap_or_default());
         song.name = if title.trim().is_empty() {
             format!("Track {:02}", index + 1)
         } else {
@@ -361,13 +361,13 @@ fn read_cue_tracks_with_crate(path: &Path, cue: &CUEFile) -> Result<Vec<LocalSon
             .performer
             .as_deref()
             .map(decode_cue_text)
-            .unwrap_or_else(|| decode_cue_text(&cue.performer));
+            .unwrap_or_else(|| decode_cue_text(cue.performer.as_deref().unwrap_or_default()));
         song.singer = if performer.trim().is_empty() {
             "未知艺术家".to_string()
         } else {
             performer
         };
-        let album = decode_cue_text(&cue.title);
+        let album = decode_cue_text(cue.title.as_deref().unwrap_or_default());
         song.album_name = if album.trim().is_empty() {
             path.file_stem()
                 .and_then(|value| value.to_str())
