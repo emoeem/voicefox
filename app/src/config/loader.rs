@@ -289,6 +289,13 @@ pub fn save(config: &Config, path: &std::path::Path) -> anyhow::Result<()> {
 /// 音量、播放模式等操作会高频触发配置保存，直接覆盖可能在进程崩溃或断电时
 /// 留下半个配置文件；临时文件 + rename 保证目标文件要么完整要么保持旧内容。
 fn save_atomic(path: &std::path::Path, content: &[u8]) -> std::io::Result<()> {
+    // 目标是符号链接时（dotfiles 仓库常见：`config.toml -> ~/dotfiles/...`），
+    // 临时文件写在链接所在目录、rename 又覆盖链接本身，结果链接被换成普通文件，
+    // 链接指向的真身一个字节都没更新，下次同步 dotfiles 就把旧配置带回来。
+    // 先解析出真实路径，之后所有操作（临时文件、rename、Windows 的 .old 备份）
+    // 都对着真身做，链接保持原样。
+    let resolved = resolve_symlink_target(path);
+    let path = resolved.as_path();
     let temp_path = path.with_file_name(format!(
         "{}.tmp-{}-{}",
         path.file_name().unwrap_or_default().to_string_lossy(),
@@ -329,11 +336,20 @@ fn save_atomic(path: &std::path::Path, content: &[u8]) -> std::io::Result<()> {
     result
 }
 
+/// 符号链接解析成真实路径；不是链接（或解析失败）就原样返回。
+fn resolve_symlink_target(path: &std::path::Path) -> std::path::PathBuf {
+    if path.is_symlink() {
+        std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    } else {
+        path.to_path_buf()
+    }
+}
+
 static CONFIG_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(test)]
 mod tests {
-    use super::{load, migrate_legacy_config, resolve_path};
+    use super::{load, migrate_legacy_config, resolve_path, save_atomic};
     use lx_core::keybinding::Action;
     use lx_core::model::config::{CURRENT_CONFIG_VERSION, Config, StatusBarItem};
     use lx_core::model::source::SourceId;
@@ -562,5 +578,48 @@ mod tests {
         assert_eq!(columns[0].width, 8);
         assert!(columns[0].visible);
         let _ = std::fs::remove_file(path);
+    }
+
+    /// `config.toml` 是符号链接（dotfiles 仓库常见）时，保存必须写到链接的目标，
+    /// 链接本身不能被替换成普通文件。
+    #[cfg(unix)]
+    #[test]
+    fn saving_through_a_symlink_keeps_the_link_and_updates_its_target() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "voicefox-symlink-{}-{}",
+            std::process::id(),
+            unique
+        ));
+        std::fs::create_dir_all(root.join("dotfiles")).unwrap();
+        let target = root.join("dotfiles/config.toml");
+        std::fs::write(&target, b"old").unwrap();
+        let link = root.join("config.toml");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        save_atomic(&link, b"new").unwrap();
+
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "链接被覆盖成了普通文件"
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert_eq!(std::fs::read(&link).unwrap(), b"new");
+        // 临时文件不能留在链接或目标旁边
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .chain(std::fs::read_dir(root.join("dotfiles")).unwrap())
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "残留临时文件: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
