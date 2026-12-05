@@ -3763,11 +3763,13 @@ fn run_app(
                                 local_state.selected = songs.len().saturating_sub(1);
                             }
                             Action::ListPageUp => {
-                                local_state.selected = local_state.selected.saturating_sub(10);
+                                local_state.selected =
+                                    local_state.selected.saturating_sub(local_page_step(&ctx));
                             }
                             Action::ListPageDown => {
-                                local_state.selected =
-                                    (local_state.selected + 10).min(songs.len().saturating_sub(1));
+                                local_state.selected = (local_state.selected
+                                    + local_page_step(&ctx))
+                                .min(songs.len().saturating_sub(1));
                             }
                             Action::ListAddToQueue => {
                                 if let Some(song) = songs.get(local_state.selected).cloned() {
@@ -3929,12 +3931,14 @@ fn run_app(
                             }
                             (KeyModifiers::CONTROL, KeyCode::Char('u'))
                             | (KeyModifiers::NONE, KeyCode::PageUp) => {
-                                local_state.selected = local_state.selected.saturating_sub(10);
+                                local_state.selected =
+                                    local_state.selected.saturating_sub(local_page_step(&ctx));
                             }
                             (KeyModifiers::CONTROL, KeyCode::Char('d'))
                             | (KeyModifiers::NONE, KeyCode::PageDown) => {
-                                local_state.selected =
-                                    (local_state.selected + 10).min(songs.len().saturating_sub(1));
+                                local_state.selected = (local_state.selected
+                                    + local_page_step(&ctx))
+                                .min(songs.len().saturating_sub(1));
                             }
                             _ if pages::is_song_activation_key(&key) => {
                                 if !songs.is_empty() && local_state.selected < songs.len() {
@@ -6888,6 +6892,25 @@ fn previous_list_index(selected: usize, len: usize, wrap: bool) -> usize {
     }
 }
 
+/// 本地页的翻页步长取自 `ui.page_step`（与搜索页同一个配置，1..=100）。
+///
+/// 这里原先写死 10：设置里把步长改成 20 之后，搜索页按 20 翻，本地页仍然按 10。
+fn local_page_step(ctx: &AppContext) -> usize {
+    page_step(
+        ctx.config
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .ui
+            .page_step,
+    )
+}
+
+/// 翻页步长的合法区间。搜索页一直是这么夹的（`main.rs` 的 `page_step.clamp(1, 100)`），
+/// 本地页现在共用同一个口径。
+fn page_step(configured: usize) -> usize {
+    configured.clamp(1, 100)
+}
+
 fn next_list_index(selected: usize, len: usize, wrap: bool) -> usize {
     match len {
         0 => 0,
@@ -7198,14 +7221,21 @@ mod tests {
     use super::{
         ClickTracker, DeleteConfirmationAction, JsSourceFailure, delete_confirmation_action,
         describe_js_failures, js_source_load_notification, load_js_sources, next_list_index,
-        only_platform, order_fallback_candidates, playback_restore_flags, previous_list_index,
-        should_expand_bili_parts, should_go_to_main, should_retry_with_other_source,
-        should_scan_local_music_on_entry,
+        only_platform, order_fallback_candidates, page_step, playback_restore_flags,
+        previous_list_index, should_expand_bili_parts, should_go_to_main,
+        should_retry_with_other_source, should_scan_local_music_on_entry,
     };
     use crate::pages::sidebar::NavTab;
     use crate::storage::SavedPlayerState;
     use lx_core::events::NotificationLevel;
     use lx_core::model::config::SourcePolicy;
+
+    #[test]
+    fn page_step_stays_inside_the_configured_range() {
+        assert_eq!(page_step(0), 1, "0 会让翻页变成原地不动");
+        assert_eq!(page_step(20), 20);
+        assert_eq!(page_step(999), 100);
+    }
 
     #[test]
     fn double_click_tolerates_a_two_pixel_jitter() {
