@@ -31,6 +31,11 @@ pub struct JsEngine {
     init_info: Mutex<Option<serde_json::Value>>,
     /// 子进程 stderr 的最后若干字节，崩溃原因只在这里（界面上报错要带上）。
     stderr_tail: Arc<Mutex<String>>,
+    /// 先到、但不是当前等待的那个 id 的响应。
+    ///
+    /// stdout 只有一条流，一次只应该有一个调用方在等；真出现并发时，别人的响应
+    /// 落到这里，等它自己的调用方来时直接取走，而不是被丢掉再等满超时。
+    orphan_responses: Mutex<std::collections::HashMap<u64, serde_json::Value>>,
 }
 
 impl JsEngine {
@@ -161,6 +166,7 @@ impl JsEngine {
             source_path: source_path.to_string(),
             init_info: Mutex::new(None),
             stderr_tail,
+            orphan_responses: Mutex::new(std::collections::HashMap::new()),
         };
 
         engine
@@ -294,6 +300,18 @@ impl JsEngine {
         expected_id: u64,
         timeout: Duration,
     ) -> Result<serde_json::Value, String> {
+        if let Some(found) = self
+            .orphan_responses
+            .lock()
+            .map_err(|e| format!("orphan lock error: {e}"))?
+            .remove(&expected_id)
+        {
+            return if let Some(err) = found.get("error").and_then(|value| value.as_str()) {
+                Err(err.to_string())
+            } else {
+                Ok(found["result"].clone())
+            };
+        }
         let deadline = Instant::now() + timeout;
         loop {
             let line = self.recv_output(deadline, "JS 引擎响应超时")?;
@@ -331,7 +349,12 @@ impl JsEngine {
                 }
                 return Ok(resp["result"].clone());
             }
-            // 不匹配的响应跳过（可能是之前的响应）
+            // 别人的响应先收着，等它的调用方来取；直接丢会让那个调用方干等到超时。
+            if let Some(id) = resp.get("id").and_then(|v| v.as_u64()) {
+                if let Ok(mut slots) = self.orphan_responses.lock() {
+                    slots.insert(id, resp.clone());
+                }
+            }
         }
     }
 
