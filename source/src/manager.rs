@@ -2181,12 +2181,14 @@ impl SourceManager {
             }
 
             // 三层匹配
-            f_name == target_name && f_singer.contains(&target_singer)
-                || f_singer == target_singer && f_name.contains(&target_name)
-                || (!f_album.is_empty()
-                    && f_album == target_name
-                    && f_singer.contains(&target_singer)
-                    && f_name.contains(&target_name))
+            switch_candidate_matches(
+                &f_name,
+                &f_singer,
+                &f_album,
+                &target_name,
+                &target_singer,
+                (target_interval - f_interval).abs(),
+            )
         });
 
         // 5. 排序（按匹配度）。优化轮 P2-4：retain 阶段已算过的归一化字段
@@ -2225,6 +2227,30 @@ impl SourceManager {
 
         decorated.into_iter().map(|(song, _, _, _)| song).collect()
     }
+}
+
+/// 换源候选是否与目标曲匹配。
+///
+/// 目标曲没有歌手时（部分插件源、bili 翻唱条目），`contains("")` 恒真，三层
+/// 匹配会退化成「标题相同就算」，把同名不同歌手的歌也收进来。这种情况下只
+/// 保留标题完全相等且时长差不超过 1 秒的候选。
+fn switch_candidate_matches(
+    f_name: &str,
+    f_singer: &str,
+    f_album: &str,
+    target_name: &str,
+    target_singer: &str,
+    interval_delta_secs: i64,
+) -> bool {
+    if target_singer.is_empty() {
+        return f_name == target_name && interval_delta_secs <= 1;
+    }
+    f_name == target_name && f_singer.contains(target_singer)
+        || f_singer == target_singer && f_name.contains(target_name)
+        || (!f_album.is_empty()
+            && f_album == target_name
+            && f_singer.contains(target_singer)
+            && f_name.contains(target_name))
 }
 
 async fn check_source(id: SourceId, source: Arc<dyn MusicSource>) -> SourceHealth {
@@ -2309,7 +2335,45 @@ fn scored_match(
 
 #[cfg(test)]
 mod tests {
-    use super::{SourceManager, is_local_file_song, lyric_has_content};
+    use super::{SourceManager, is_local_file_song, lyric_has_content, switch_candidate_matches};
+
+    #[test]
+    fn an_empty_singer_does_not_match_every_candidate() {
+        // 目标曲没有歌手时，旧逻辑里 `f_singer.contains("")` 恒真，同名不同歌手
+        // 的歌会被当成换源结果；新的判定要求标题完全相等且时长差不超过 1 秒。
+        assert!(!switch_candidate_matches(
+            "晴天",
+            "别的人",
+            "别的专辑",
+            "晴天",
+            "",
+            3
+        ));
+        assert!(switch_candidate_matches(
+            "晴天",
+            "别的人",
+            "别的专辑",
+            "晴天",
+            "",
+            0
+        ));
+        assert!(switch_candidate_matches(
+            "晴天",
+            "周杰伦",
+            "叶惠美",
+            "晴天",
+            "周杰伦",
+            2
+        ));
+        assert!(!switch_candidate_matches(
+            "晴天",
+            "林俊杰",
+            "叶惠美",
+            "晴天",
+            "周杰伦",
+            2
+        ));
+    }
     use async_trait::async_trait;
     use lx_core::model::lyric::LyricData;
     use lx_core::model::song::SongInfo;
