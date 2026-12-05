@@ -253,12 +253,34 @@ async fn fetch_tracks(ids: &[String]) -> Result<Value, ApiError> {
     serde_json::from_str(&text).map_err(|error| ApiError::Parse(error.to_string()))
 }
 
+/// 单次 `/api/tracks` 最多带多少个 id。
+///
+/// 几百首的歌单拼成一个 GET 会超长（414）或被截断，整张歌单就直接报错；
+/// 分批之后单批失败只影响那一批。
+const TRACK_BATCH: usize = 50;
+
 async fn fetch_tracks_by_ids(ids: &[String]) -> Result<Vec<SongInfo>, ApiError> {
-    let json = fetch_tracks(ids).await?;
-    Ok(json
-        .as_array()
-        .map(|items| items.iter().filter_map(parse_track).collect::<Vec<_>>())
-        .unwrap_or_default())
+    let mut songs = Vec::with_capacity(ids.len());
+    let mut first_error: Option<ApiError> = None;
+    for chunk in ids.chunks(TRACK_BATCH) {
+        match fetch_tracks(chunk).await {
+            Ok(json) => songs.extend(
+                json.as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(parse_track),
+            ),
+            Err(error) => {
+                tracing::warn!(count = chunk.len(), %error, "Jamendo 分批取曲目失败");
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    match first_error {
+        // 一批都没成：整张歌单确实拿不到，按失败返回。
+        Some(error) if songs.is_empty() => Err(error),
+        _ => Ok(songs),
+    }
 }
 
 /// 专辑 / 歌单详情：先取容器拿曲目 ID，再批量取曲目。

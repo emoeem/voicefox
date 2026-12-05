@@ -498,6 +498,14 @@ pub async fn get_song_url(song: &SongInfo, quality: Quality) -> Result<SongUrl, 
             )
         }
     };
+    // 直链里带试听标记的（VIP 曲只给 30 秒片段）不能当整首交出去：用户会拿到
+    // 一个长度正常的假文件，封面和标签都对，只有内容是半首。按取址失败处理，
+    // 让上层换源或明确报错，比静默交付半首歌好。
+    if explicit_preview_url(&play_url) {
+        tracing::debug!("咪咕直链是试听片段，按取址失败处理");
+        return Err(FetchError::NotFound);
+    }
+
     // 实测大小是 CDN 真实长度，不需要 advisory；只有元数据声明的无损档位需要。
     let size_is_advisory = declared_size.is_some()
         && matches!(quality, Quality::Flac | Quality::Flac24)
