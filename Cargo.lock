@@ -2412,8 +2412,7 @@ dependencies = [
 [[package]]
 name = "musid-dli"
 version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "936a494e651fb87ab1066c4b9250708122787709dfb99dee1e4a84f364ab944b"
+source = "git+https://github.com/emoeem/musid-dli?rev=97c94da#97c94da96435c2281c8d59d1e10aa8bb57c4a803"
 dependencies = [
  "aes 0.8.4",
  "async-trait",

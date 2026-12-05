@@ -86,8 +86,11 @@ type AggregateTaskOutput = (
 const MUSID_ATTEMPT_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// musid resolve 槽位预算（流地址面）：外层 30s 的前段——musid 慢失败后
-/// 回退链仍有 ≥20s（评审 P3；对比基线满 30s 的残余退化在 §11.4 登记；
-/// musid-dli 0.2.0 内部固 15s 不可注入，预算只能在宿主侧收口）。
+/// 回退链仍有 ≥20s（评审 P3；对比基线满 30s 的残余退化在 §11.4 登记）。
+/// musid-dli provider 自己的总超时随 voicefox 的网络预算（§16，上游
+/// 97c94da 起可注入；0.2.0/0.2.1 上固 15s），这里的宿主侧预算仍是外层
+/// 上限：用户把 `network.timeout` 调到 10s 以上时 musid 慢失败照样在
+/// 10s 让位给回退链。
 #[cfg(feature = "musid-dli-adapter")]
 const MUSID_RESOLVE_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -226,21 +229,21 @@ impl SourceManager {
         manager.register(Arc::new(WySource::new()));
         // V4-s2（docs/MUSID_DLI_ADAPTER.md §14.3）起 qianqian 的 legacy 实
         // 现已删，唯一实现是 musid 适配面：主注册表直装（不走影子 map）。
-        // TransportInjection 预算为占位（manager::new 拿不到网络配置）；
-        // musid-dli 0.2.1 起注入生效，真实预算随 bootstrap 路径（影子源）。
+        // 预算取 `configure_network` 设下的那一份（启动顺序是先
+        // configure_network 再本构造函数；未配置时是缺省的无代理/15s），
+        // 之后的网络设置变化由句柄自己跟上（§16）。
         #[cfg(feature = "musid-dli-adapter-qianqian")]
-        if let Some(qianqian) = crate::musid_bootstrap::qianqian(
-            &crate::adapter_musid::TransportInjection::new(None, 15),
-        ) {
+        if let Some(qianqian) =
+            crate::musid_bootstrap::qianqian(&crate::adapter_musid::network_budget::current())
+        {
             manager.register(qianqian);
         }
         // V4-s1（docs/MUSID_DLI_ADAPTER.md §14.1）起 joox 的 legacy 实现已
         // 删，唯一实现是 musid 适配面：主注册表直装（不走影子 map）。
-        // TransportInjection 预算为占位（manager::new 拿不到网络配置）；
-        // musid-dli 0.2.1 起注入生效，真实预算随 bootstrap 路径（影子源）。
+        // 同 qianqian 分支：预算来自 `configure_network`。
         #[cfg(feature = "musid-dli-adapter-joox")]
         if let Some(joox) =
-            crate::musid_bootstrap::joox(&crate::adapter_musid::TransportInjection::new(None, 15))
+            crate::musid_bootstrap::joox(&crate::adapter_musid::network_budget::current())
         {
             manager.register(joox);
         }

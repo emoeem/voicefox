@@ -20,11 +20,18 @@ mod crypto;
 mod filter;
 pub mod http;
 
+/// 配置 voicefox 的网络预算（代理/总超时）。内置音源的全局客户端随之重建；
+/// 默认构建里编入 musid-dli 适配层时，预算同时记进
+/// [`adapter_musid::network_budget`]：之后装配的 musid-dli provider 建在它
+/// 上面，已装配的在预算变化后的第一次请求上换用新句柄
+/// （docs/MUSID_DLI_ADAPTER.md §16）。
 pub fn configure_network(proxy_url: &str, timeout_secs: u64) {
     http::configure(proxy_url, timeout_secs);
+    #[cfg(feature = "musid-dli-adapter")]
+    adapter_musid::network_budget::set(proxy_url, timeout_secs);
 }
 
-// musid-dli（crates.io 0.2.0）模型映射层：V0 只提供纯映射函数与 fixture
+// musid-dli（0.2.1 线）模型映射层：V0 只提供纯映射函数与 fixture
 // 测试，不接 SourceManager 或任何业务路径（docs/MUSID_DLI_ADAPTER.md）。
 // V1（opt-in）追加：AdapterMusicSource 双栈适配源、parity 对账、按源子
 // feature 装配点（§11）。
@@ -56,9 +63,9 @@ pub const MUSID_LYRIC_CONVERSIONS_ENABLED: bool = cfg!(feature = "musid-dli-adap
 ///   feature 装配影子源（独立 map，不覆盖内置），并下发路由开关；
 ///   一个子 feature 都没开时 warn（四面仍走旧路径）。
 ///
-/// voicefox 的代理/超时经 [`adapter_musid::TransportInjection`] 记录预算
-/// （0.2.0 的 transport 注入缺口见 docs/MUSID_DLI_ADAPTER.md §4/§11），
-/// proxy/超时继续只驱动内置音源（`lx_source::http::configure`）。
+/// 影子源建在 voicefox 的网络预算上：`network` 翻成
+/// [`adapter_musid::TransportInjection`] 传给装配点，之后的
+/// [`configure_network`] 调用它们同样跟上（docs/MUSID_DLI_ADAPTER.md §16）。
 pub fn bootstrap_musid_stack(
     manager: &manager::SourceManager,
     source: &lx_core::model::config::SourceConfig,

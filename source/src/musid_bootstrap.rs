@@ -1,14 +1,13 @@
 //! musid-dli 按源子 feature → [`AdapterMusicSource`] 的装配点（V1，opt-in）。
 //!
-//! 每个 `musid-dli-adapter-<source>` 子 feature 对应一个装配分支；全部
-//! provider 走 musid-dli 0.2.0 的无参 `new()`（内置 `provider_default`
-//! 传输配置：15s 总超时、无代理）。voicefox 的代理/超时注入缺口维持
-//! docs/MUSID_DLI_ADAPTER.md §4/§11 的登记：0.2.0 的 `transport` 模块与
-//! `with_transport` 均 `pub(crate)`，[`TransportInjection`] 只记录预算
-//! 供诊断展示；proxy/超时继续只驱动 voicefox 内置音源
-//! （`lx_source::http::configure`）。升级前置两步（上游公开 transport
-//! feature + voicefox 开 source-* 子 feature）缺一不可，不做 path 依赖
-//! 或 fork 绕过。
+//! 每个 `musid-dli-adapter-<source>` 子 feature 对应一个装配分支；每个
+//! provider 走 `with_transport`（QQ 音乐与咪咕是 `with_transports`）建在
+//! voicefox 的网络预算上，不再用无参的 `new()`。预算是调用方传入的
+//! [`TransportInjection`]（`bootstrap_musid_stack` 按 `NetworkConfig`
+//! 构造），句柄由 [`crate::adapter_musid::transport_live`] 建；
+//! `lx_source::configure_network` 改代理或超时后句柄自动跟上
+//! （docs/MUSID_DLI_ADAPTER.md §16；§4/§11.7 的注入缺口是 0.2.0/0.2.1
+//! 上的登记）。
 //!
 //! bilibili（V2 切片 4 起）：装配分支与其它源同形，但 `BilibiliProvider`
 //! 恒匿名 `new()`（§11.8 双栈零凭据流动）——SESSDATA 扫码登录/会话/用户
@@ -90,11 +89,12 @@ pub fn register_available(
 }
 
 /// 共用装配：同一个 provider 实例按 capability trait 拆成三个面（Arc 克隆
-/// 共享同一分配），`Arc<T>` → 各 trait object。
+/// 共享同一分配），`Arc<T>` → 各 trait object。`$build` 是按预算建好的
+/// provider，如 `KugouProvider::with_transport(http_for(transport))`。
 #[allow(unused_macros)]
 macro_rules! assemble {
-    ($transport:expr, $provider:ty, $source:expr) => {{
-        let provider = Arc::new(<$provider as std::default::Default>::default());
+    ($transport:expr, $build:expr, $source:expr) => {{
+        let provider = Arc::new($build);
         let adapter: Option<Arc<dyn MusicSource>> = Some(Arc::new(AdapterMusicSource::new(
             $source,
             format!("{}（musid-dli）", provider.name()),
@@ -109,72 +109,88 @@ macro_rules! assemble {
 
 #[cfg(feature = "musid-dli-adapter-netease")]
 fn netease(transport: &TransportInjection) -> Option<Arc<dyn MusicSource>> {
+    // 网易云用它自己的句柄：客户端级 UA 与上游 `new()` 同在（失效兜底的
+    // HEAD 探测只靠它），见 `transport_live::NETEASE_UA`。
+    use crate::adapter_musid::transport_live::netease_http_for;
     assemble!(
         transport,
-        musid_dli::source_netease::NeteaseProvider,
+        musid_dli::source_netease::NeteaseProvider::with_transport(netease_http_for(transport)),
         SourceId::Wy
     )
 }
 
 #[cfg(feature = "musid-dli-adapter-qqmusic")]
 fn qqmusic(transport: &TransportInjection) -> Option<Arc<dyn MusicSource>> {
+    use crate::adapter_musid::transport_live::{http_for, listen_http_for};
     assemble!(
         transport,
-        musid_dli::source_qqmusic::QqMusicProvider,
+        musid_dli::source_qqmusic::QqMusicProvider::with_transports(
+            http_for(transport),
+            listen_http_for(transport)
+        ),
         SourceId::Tx
     )
 }
 
 #[cfg(feature = "musid-dli-adapter-kugou")]
 fn kugou(transport: &TransportInjection) -> Option<Arc<dyn MusicSource>> {
+    use crate::adapter_musid::transport_live::http_for;
     assemble!(
         transport,
-        musid_dli::source_kugou::KugouProvider,
+        musid_dli::source_kugou::KugouProvider::with_transport(http_for(transport)),
         SourceId::Kg
     )
 }
 
 #[cfg(feature = "musid-dli-adapter-kuwo")]
 fn kuwo(transport: &TransportInjection) -> Option<Arc<dyn MusicSource>> {
+    use crate::adapter_musid::transport_live::http_for;
     assemble!(
         transport,
-        musid_dli::source_kuwo::KuwoProvider,
+        musid_dli::source_kuwo::KuwoProvider::with_transport(http_for(transport)),
         SourceId::Kw
     )
 }
 
 #[cfg(feature = "musid-dli-adapter-migu")]
 fn migu(transport: &TransportInjection) -> Option<Arc<dyn MusicSource>> {
+    use crate::adapter_musid::transport_live::{http_for, listen_http_for};
     assemble!(
         transport,
-        musid_dli::source_migu::MiguProvider,
+        musid_dli::source_migu::MiguProvider::with_transports(
+            http_for(transport),
+            listen_http_for(transport)
+        ),
         SourceId::Mg
     )
 }
 
 #[cfg(feature = "musid-dli-adapter-jamendo")]
 fn jamendo(transport: &TransportInjection) -> Option<Arc<dyn MusicSource>> {
+    use crate::adapter_musid::transport_live::http_for;
     assemble!(
         transport,
-        musid_dli::source_jamendo::JamendoProvider,
+        musid_dli::source_jamendo::JamendoProvider::with_transport(http_for(transport)),
         SourceId::Jamendo
     )
 }
 
 #[cfg(feature = "musid-dli-adapter-apple")]
 fn apple(transport: &TransportInjection) -> Option<Arc<dyn MusicSource>> {
+    use crate::adapter_musid::transport_live::http_for;
     assemble!(
         transport,
-        musid_dli::source_apple::AppleMusicProvider,
+        musid_dli::source_apple::AppleMusicProvider::with_transport(http_for(transport)),
         SourceId::Apple
     )
 }
 
 #[cfg(feature = "musid-dli-adapter-fivesing")]
 fn fivesing(transport: &TransportInjection) -> Option<Arc<dyn MusicSource>> {
+    use crate::adapter_musid::transport_live::http_for;
     assemble!(
         transport,
-        musid_dli::source_fivesing::FivesingProvider,
+        musid_dli::source_fivesing::FivesingProvider::with_transport(http_for(transport)),
         SourceId::Fivesing
     )
 }
@@ -184,9 +200,10 @@ fn fivesing(transport: &TransportInjection) -> Option<Arc<dyn MusicSource>> {
 /// 匿名退化口径，注册表 bili 行登记）。
 #[cfg(feature = "musid-dli-adapter-bilibili")]
 fn bilibili(transport: &TransportInjection) -> Option<Arc<dyn MusicSource>> {
+    use crate::adapter_musid::transport_live::http_for;
     assemble!(
         transport,
-        musid_dli::source_bilibili::BilibiliProvider,
+        musid_dli::source_bilibili::BilibiliProvider::with_transport(http_for(transport)),
         SourceId::Bili
     )
 }
@@ -200,9 +217,9 @@ fn bilibili(transport: &TransportInjection) -> Option<Arc<dyn MusicSource>> {
 /// 子 feature 自本切片起进 lx-source default。
 #[cfg(feature = "musid-dli-adapter-qianqian")]
 pub(crate) fn qianqian(transport: &TransportInjection) -> Option<Arc<dyn MusicSource>> {
-    let provider = Arc::new(
-        <musid_dli::source_qianqian::QianqianProvider as std::default::Default>::default(),
-    );
+    use crate::adapter_musid::transport_live::http_for;
+    let provider =
+        Arc::new(musid_dli::source_qianqian::QianqianProvider::with_transport(http_for(transport)));
     let adapter = AdapterMusicSource::new(
         SourceId::Qianqian,
         format!("{}（musid-dli）", provider.name()),
@@ -228,8 +245,10 @@ pub(crate) fn qianqian(transport: &TransportInjection) -> Option<Arc<dyn MusicSo
 /// 切片起进 lx-source default。
 #[cfg(feature = "musid-dli-adapter-joox")]
 pub(crate) fn joox(transport: &TransportInjection) -> Option<Arc<dyn MusicSource>> {
-    let provider =
-        Arc::new(<musid_dli::source_joox::JooxProvider as std::default::Default>::default());
+    use crate::adapter_musid::transport_live::http_for;
+    let provider = Arc::new(musid_dli::source_joox::JooxProvider::with_transport(
+        http_for(transport),
+    ));
     let adapter = AdapterMusicSource::new(
         SourceId::Joox,
         format!("{}（musid-dli）", provider.name()),
@@ -260,8 +279,18 @@ mod jamendo_slice_tests {
 
     #[test]
     fn jamendo_assemble_branch_builds_the_real_provider() {
-        let adapter = jamendo(&TransportInjection::new(None, 15))
-            .expect("jamendo 子 feature 在：装配分支必须产出适配源");
+        use crate::adapter_musid::transport_live::handles_built_by;
+        // 装配分支把 provider 建在传入的网络预算上：jamendo 是一个句柄，
+        // 每个都记着这份预算（不再是无参 `new()` 的内置缺省）。
+        let budget = TransportInjection::new(Some("http://127.0.0.1:7890".to_string()), 20);
+        let mut built = None;
+        let handles = handles_built_by(|| built = jamendo(&budget));
+        assert_eq!(
+            handles,
+            vec![budget.clone(); 1],
+            "jamendo 的句柄必须建在传入的预算上"
+        );
+        let adapter = built.expect("jamendo 子 feature 在：装配分支必须产出适配源");
         assert_eq!(adapter.id(), SourceId::Jamendo);
         assert_eq!(adapter.name(), "Jamendo（musid-dli）");
         // 真实 descriptor 位 pin：jamendo capabilities = track_search/
@@ -311,8 +340,18 @@ mod fivesing_slice_tests {
 
     #[test]
     fn fivesing_assemble_branch_builds_the_real_provider() {
-        let adapter = fivesing(&TransportInjection::new(None, 15))
-            .expect("fivesing 子 feature 在：装配分支必须产出适配源");
+        use crate::adapter_musid::transport_live::handles_built_by;
+        // 装配分支把 provider 建在传入的网络预算上：fivesing 是一个句柄，
+        // 每个都记着这份预算（不再是无参 `new()` 的内置缺省）。
+        let budget = TransportInjection::new(Some("http://127.0.0.1:7890".to_string()), 20);
+        let mut built = None;
+        let handles = handles_built_by(|| built = fivesing(&budget));
+        assert_eq!(
+            handles,
+            vec![budget.clone(); 1],
+            "fivesing 的句柄必须建在传入的预算上"
+        );
+        let adapter = built.expect("fivesing 子 feature 在：装配分支必须产出适配源");
         assert_eq!(adapter.id(), SourceId::Fivesing);
         assert_eq!(adapter.name(), "5sing（musid-dli）");
         // 真实 descriptor 位 pin：fivesing capabilities =
@@ -428,8 +467,18 @@ mod apple_slice_tests {
 
     #[test]
     fn apple_assemble_branch_builds_the_real_provider() {
-        let adapter = apple(&TransportInjection::new(None, 15))
-            .expect("apple 子 feature 在：装配分支必须产出适配源");
+        use crate::adapter_musid::transport_live::handles_built_by;
+        // 装配分支把 provider 建在传入的网络预算上：apple 是一个句柄，
+        // 每个都记着这份预算（不再是无参 `new()` 的内置缺省）。
+        let budget = TransportInjection::new(Some("http://127.0.0.1:7890".to_string()), 20);
+        let mut built = None;
+        let handles = handles_built_by(|| built = apple(&budget));
+        assert_eq!(
+            handles,
+            vec![budget.clone(); 1],
+            "apple 的句柄必须建在传入的预算上"
+        );
+        let adapter = built.expect("apple 子 feature 在：装配分支必须产出适配源");
         assert_eq!(adapter.id(), SourceId::Apple);
         assert_eq!(adapter.name(), "Apple Music（musid-dli）");
         // 真实 descriptor 位 pin：apple capabilities =
@@ -488,8 +537,18 @@ mod bilibili_slice_tests {
 
     #[test]
     fn bilibili_assemble_branch_builds_the_real_provider() {
-        let adapter = bilibili(&TransportInjection::new(None, 15))
-            .expect("bilibili 子 feature 在：装配分支必须产出适配源");
+        use crate::adapter_musid::transport_live::handles_built_by;
+        // 装配分支把 provider 建在传入的网络预算上：bilibili 是一个句柄，
+        // 每个都记着这份预算（不再是无参 `new()` 的内置缺省）。
+        let budget = TransportInjection::new(Some("http://127.0.0.1:7890".to_string()), 20);
+        let mut built = None;
+        let handles = handles_built_by(|| built = bilibili(&budget));
+        assert_eq!(
+            handles,
+            vec![budget.clone(); 1],
+            "bilibili 的句柄必须建在传入的预算上"
+        );
+        let adapter = built.expect("bilibili 子 feature 在：装配分支必须产出适配源");
         assert_eq!(adapter.id(), SourceId::Bili);
         assert_eq!(adapter.name(), "哔哩哔哩（musid-dli）");
         // 真实 descriptor 位 pin：bilibili capabilities =
@@ -545,8 +604,18 @@ mod migu_slice_tests {
 
     #[test]
     fn migu_assemble_branch_builds_the_real_provider() {
-        let adapter = migu(&TransportInjection::new(None, 15))
-            .expect("migu 子 feature 在：装配分支必须产出适配源");
+        use crate::adapter_musid::transport_live::handles_built_by;
+        // 装配分支把 provider 建在传入的网络预算上：migu 是两个句柄（API 与登录/听歌），
+        // 每个都记着这份预算（不再是无参 `new()` 的内置缺省）。
+        let budget = TransportInjection::new(Some("http://127.0.0.1:7890".to_string()), 20);
+        let mut built = None;
+        let handles = handles_built_by(|| built = migu(&budget));
+        assert_eq!(
+            handles,
+            vec![budget.clone(); 2],
+            "migu 的句柄必须建在传入的预算上"
+        );
+        let adapter = built.expect("migu 子 feature 在：装配分支必须产出适配源");
         assert_eq!(adapter.id(), SourceId::Mg);
         assert_eq!(adapter.name(), "咪咕音乐（musid-dli）");
         // 真实 descriptor 位 pin：migu capabilities =
@@ -604,8 +673,18 @@ mod kuwo_slice_tests {
 
     #[test]
     fn kuwo_assemble_branch_builds_the_real_provider() {
-        let adapter = kuwo(&TransportInjection::new(None, 15))
-            .expect("kuwo 子 feature 在：装配分支必须产出适配源");
+        use crate::adapter_musid::transport_live::handles_built_by;
+        // 装配分支把 provider 建在传入的网络预算上：kuwo 是一个句柄，
+        // 每个都记着这份预算（不再是无参 `new()` 的内置缺省）。
+        let budget = TransportInjection::new(Some("http://127.0.0.1:7890".to_string()), 20);
+        let mut built = None;
+        let handles = handles_built_by(|| built = kuwo(&budget));
+        assert_eq!(
+            handles,
+            vec![budget.clone(); 1],
+            "kuwo 的句柄必须建在传入的预算上"
+        );
+        let adapter = built.expect("kuwo 子 feature 在：装配分支必须产出适配源");
         assert_eq!(adapter.id(), SourceId::Kw);
         assert_eq!(adapter.name(), "酷我音乐（musid-dli）");
         // 真实 descriptor 位 pin：kuwo capabilities =
@@ -658,8 +737,18 @@ mod kugou_slice_tests {
 
     #[test]
     fn kugou_assemble_branch_builds_the_real_provider() {
-        let adapter = kugou(&TransportInjection::new(None, 15))
-            .expect("kugou 子 feature 在：装配分支必须产出适配源");
+        use crate::adapter_musid::transport_live::handles_built_by;
+        // 装配分支把 provider 建在传入的网络预算上：kugou 是一个句柄，
+        // 每个都记着这份预算（不再是无参 `new()` 的内置缺省）。
+        let budget = TransportInjection::new(Some("http://127.0.0.1:7890".to_string()), 20);
+        let mut built = None;
+        let handles = handles_built_by(|| built = kugou(&budget));
+        assert_eq!(
+            handles,
+            vec![budget.clone(); 1],
+            "kugou 的句柄必须建在传入的预算上"
+        );
+        let adapter = built.expect("kugou 子 feature 在：装配分支必须产出适配源");
         assert_eq!(adapter.id(), SourceId::Kg);
         assert_eq!(adapter.name(), "酷狗音乐（musid-dli）");
         // 真实 descriptor 位 pin：kugou capabilities =
@@ -713,8 +802,18 @@ mod qqmusic_slice_tests {
 
     #[test]
     fn qqmusic_assemble_branch_builds_the_real_provider() {
-        let adapter = qqmusic(&TransportInjection::new(None, 15))
-            .expect("qqmusic 子 feature 在：装配分支必须产出适配源");
+        use crate::adapter_musid::transport_live::handles_built_by;
+        // 装配分支把 provider 建在传入的网络预算上：qqmusic 是两个句柄（API 与登录/听歌），
+        // 每个都记着这份预算（不再是无参 `new()` 的内置缺省）。
+        let budget = TransportInjection::new(Some("http://127.0.0.1:7890".to_string()), 20);
+        let mut built = None;
+        let handles = handles_built_by(|| built = qqmusic(&budget));
+        assert_eq!(
+            handles,
+            vec![budget.clone(); 2],
+            "qqmusic 的句柄必须建在传入的预算上"
+        );
+        let adapter = built.expect("qqmusic 子 feature 在：装配分支必须产出适配源");
         assert_eq!(adapter.id(), SourceId::Tx);
         assert_eq!(adapter.name(), "QQ音乐（musid-dli）");
         // 真实 descriptor 位 pin：qqmusic capabilities =
@@ -775,8 +874,26 @@ mod netease_slice_tests {
 
     #[test]
     fn netease_assemble_branch_builds_the_real_provider() {
-        let adapter = netease(&TransportInjection::new(None, 15))
-            .expect("netease 子 feature 在：装配分支必须产出适配源");
+        use crate::adapter_musid::transport_live::{
+            client_ua_handles_built_on_this_thread, handles_built_by,
+        };
+        // 装配分支把 provider 建在传入的网络预算上：netease 是一个句柄，
+        // 每个都记着这份预算（不再是无参 `new()` 的内置缺省）。
+        let budget = TransportInjection::new(Some("http://127.0.0.1:7890".to_string()), 20);
+        let mut built = None;
+        let ua_handles = client_ua_handles_built_on_this_thread();
+        let handles = handles_built_by(|| built = netease(&budget));
+        assert_eq!(
+            handles,
+            vec![budget.clone(); 1],
+            "netease 的句柄必须建在传入的预算上"
+        );
+        assert_eq!(
+            client_ua_handles_built_on_this_thread(),
+            ua_handles + 1,
+            "网易云的句柄带客户端级 UA：不能是通用句柄"
+        );
+        let adapter = built.expect("netease 子 feature 在：装配分支必须产出适配源");
         assert_eq!(adapter.id(), SourceId::Wy);
         assert_eq!(adapter.name(), "网易云音乐（musid-dli）");
         // 真实 descriptor 位 pin：netease capabilities =
@@ -834,8 +951,18 @@ mod qianqian_slice_tests {
 
     #[test]
     fn qianqian_assemble_branch_builds_the_real_provider() {
-        let adapter = qianqian(&TransportInjection::new(None, 15))
-            .expect("qianqian 子 feature 在：装配分支必须产出适配源");
+        use crate::adapter_musid::transport_live::handles_built_by;
+        // 装配分支把 provider 建在传入的网络预算上：qianqian 是一个句柄，
+        // 每个都记着这份预算（不再是无参 `new()` 的内置缺省）。
+        let budget = TransportInjection::new(Some("http://127.0.0.1:7890".to_string()), 20);
+        let mut built = None;
+        let handles = handles_built_by(|| built = qianqian(&budget));
+        assert_eq!(
+            handles,
+            vec![budget.clone(); 1],
+            "qianqian 的句柄必须建在传入的预算上"
+        );
+        let adapter = built.expect("qianqian 子 feature 在：装配分支必须产出适配源");
         assert_eq!(adapter.id(), SourceId::Qianqian);
         assert_eq!(adapter.name(), "千千音乐（musid-dli）");
         // 真实 descriptor 位 pin：qianqian capabilities =
@@ -897,6 +1024,37 @@ mod qianqian_slice_tests {
             "qianqian 主注册表装配，不得出现在账面/构建脱节 warn 输入里"
         );
     }
+
+    /// 主注册表的 joox/qianqian 由 `SourceManager::new` 装配，拿不到网络配置
+    /// 入参：它们的句柄建在 `lx_source::configure_network` 设下的那份预算上
+    /// （启动顺序是先 configure_network 再 SourceManager::new）。
+    #[test]
+    fn primary_sources_are_built_on_the_configured_network_budget() {
+        use crate::adapter_musid::network_budget;
+        use crate::adapter_musid::transport_live::handles_built_by;
+
+        let _serial = network_budget::lock_for_tests();
+        network_budget::set("http://127.0.0.1:7890", 30);
+        let handles = handles_built_by(|| {
+            let _manager = crate::manager::SourceManager::new(
+                SourceId::Kw,
+                &[SourceId::Qianqian, SourceId::Joox],
+            );
+        });
+        network_budget::set("", 15);
+
+        // 默认构建带 joox 与 qianqian 两个主注册表适配面，各一个句柄；只开
+        // qianqian 子 feature 的构建只有 qianqian 一个。
+        let primary_sources = 1 + usize::from(cfg!(feature = "musid-dli-adapter-joox"));
+        assert_eq!(
+            handles,
+            vec![
+                TransportInjection::new(Some("http://127.0.0.1:7890".to_string()), 30);
+                primary_sources
+            ],
+            "主注册表的 musid 适配面必须建在已配置的网络预算上"
+        );
+    }
 }
 
 // V2 切片 11（joox，docs/MUSID_DLI_ADAPTER.md §12.4）：与 qianqian 同形的
@@ -909,8 +1067,18 @@ mod joox_slice_tests {
 
     #[test]
     fn joox_assemble_branch_builds_the_real_provider() {
-        let adapter = joox(&TransportInjection::new(None, 15))
-            .expect("joox 子 feature 在：装配分支必须产出适配源");
+        use crate::adapter_musid::transport_live::handles_built_by;
+        // 装配分支把 provider 建在传入的网络预算上：joox 是一个句柄，
+        // 每个都记着这份预算（不再是无参 `new()` 的内置缺省）。
+        let budget = TransportInjection::new(Some("http://127.0.0.1:7890".to_string()), 20);
+        let mut built = None;
+        let handles = handles_built_by(|| built = joox(&budget));
+        assert_eq!(
+            handles,
+            vec![budget.clone(); 1],
+            "joox 的句柄必须建在传入的预算上"
+        );
+        let adapter = built.expect("joox 子 feature 在：装配分支必须产出适配源");
         assert_eq!(adapter.id(), SourceId::Joox);
         assert_eq!(adapter.name(), "JOOX（musid-dli）");
         // 真实 descriptor 位 pin：joox capabilities =

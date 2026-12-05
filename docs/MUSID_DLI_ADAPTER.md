@@ -11,7 +11,10 @@
 > legacy 实现已注销、适配面升 lx-source default 的唯一实现，其余 10 源
 > 缺口账本 §14.0）→ **V5 CI 强化已落地**（2026-11-22；§14.2/§15：rust-cache
 > 五 job + adapter 特性 clippy 步 + MINGW64 抑制）。最终验收 run
-> 44933775046 六 job 全绿。
+> 44933775046 六 job 全绿。→ **依赖跟进 0.2.1 修复轮 + Transport 注入
+> 接通**（2026-12-05；§16：workspace 根 `[patch.crates-io]` 把 musid-dli
+> 顶替到上游 `97c94da`，§4/§11.7 的注入缺口关闭，全部 musid provider 建在
+> voicefox 的网络预算上并跟随运行中的代理/超时修改）。
 >
 > V0 落地物：
 > - 映射代码 `source/src/adapter_musid.rs`，由 `source/src/lib.rs` 在
@@ -20,6 +23,8 @@
 > - 依赖方案 `source/Cargo.toml`：crates.io `musid-dli = "=0.2.0"`
 >   optional + `default-features = false`，feature `musid-dli-adapter` 与
 >   歌词变体 `musid-dli-adapter-lyrics`（取舍与验收口径见 §8）。
+>   （V0 当时的记录；现状：pin 是 `=0.2.1`，由 workspace 根
+>   `[patch.crates-io]` 顶替到上游 `97c94da`，见 §16.1。）
 >
 > 映射规模：盘点映射对 45 对（40 对双向映射 + 5 对单侧缺口登记，缺口
 > 逐条见 §3）；namespace 通道 11 条（§1）。
@@ -384,6 +389,9 @@ musid-dli `lyrics_convert`（feature `lyrics-conversions`）已内置 voicefox
     检测报错（`AdapterError` 新变体）。
 
 ## 4. Transport 注入缺口（硬发现，如实上报）
+
+> 状态（2026-12-05）：**缺口已关闭**，接通方式与门禁见 §16.2/§16.5。本节
+> 与 §11.7 保留为 0.2.0 上的登记。
 
 §12.2 硬要求"voicefox 的代理/超时/网络配置注入 musid-dli Transport"
 在已发布 **0.2.0 上不可实现**：
@@ -815,6 +823,10 @@ fire-and-forget——用户请求被取消或外层超时后，影子照常跑�
   序列化器，lxlyric 恒 None，逐字对照无法成立）。
 
 ### 11.7 Transport 注入现状（P9，硬发现维持）
+
+> 状态（2026-12-05）：**缺口已关闭**，见 §16.2。本节保留为 0.2.0 上的登记；
+> 其中「注入接通后 musid_bootstrap 的装配点是唯一改动位置」属实，另加
+> `SourceManager::new` 的 joox/qianqian 分支（它们不在影子注册路径上）。
 
 musid-dli 0.2.0 的 `transport` 模块与 `with_transport` 均 `pub(crate)`
 （本次复核 `src/lib.rs:40-54` 属实），**voicefox 的代理/超时在 0.2.0 上
@@ -1954,3 +1966,202 @@ true（musid PlaylistProvider 两面真实实现）；playlists/album/link_parse
 - `cargo clippy -p lx-source --all-targets -- -D warnings`（default）与
   `--features musid-dli-adapter --all-targets`：均 0 错误；
 - `cargo fmt --all -- --check`：clean。
+
+## 16. 依赖跟进 0.2.1 修复轮 + Transport 注入接通（2026-12-05）
+
+§4 与 §11.7 登记的 Transport 注入缺口自本节起关闭（两节原文保留，作为
+0.2.0/0.2.1 上的登记）。上游 musid-dli `main` 自 v0.2.1（`b38b7b9`）快进到
+`97c94da`，26 个提交，未发布到 crates.io；voicefox 在同一天跟进。
+
+### 16.1 依赖：`[patch.crates-io]` 顶替 registry 的 0.2.1
+
+- 上游修复轮的内容：两轮 100x-judge 评审的 20 条缺陷（F1-F16、F17-F20）
+  与三条可优化项（O3 下载 MD5、O6 搜索扇出已修，O1 依赖重量量清后留给
+  次版本），外加属性账本 `verify/`（24 行）。上游 `main` 的 CI 13 个 job
+  全绿（run 47499319297，含 MSRV 1.89.0 与 macOS/Windows 构建）。
+- voicefox 侧：workspace 根 `Cargo.toml` 增 `[patch.crates-io] musid-dli =
+  { git = "https://github.com/emoeem/musid-dli", rev = "97c94da" }`；
+  `source/Cargo.toml` 的 `version = "=0.2.1"` 精确 pin **不动**（上游该提交
+  的版本号仍是 0.2.1，patch 的版本必须与依赖要求一致）。`Cargo.lock` 的
+  `musid-dli` 条目从 registry 源改为
+  `git+https://github.com/emoeem/musid-dli?rev=97c94da#97c94da9…`。
+- 不改版本号的原因：修复只存在于 git；crates.io 上最新仍是未修的 0.2.1。
+  `[patch.crates-io]` 是 Cargo 的一等机制，`ci.yml` 的三道 `cargo tree`
+  门照常通过（门只 grep `musid-dli` 与它的 feature 名）。
+- 上游发布 0.2.2 后的步骤：删 patch 段、pin 改 `=0.2.2`、`cargo update -p
+  musid-dli`。`Cargo.lock` 只应动 `musid-dli` 一条（本次 `cargo update -p` 顺带
+  改写了 windows-sys/getrandom 等无关条目，已还原）；换提交时对照一次
+  `transport_live::NETEASE_UA` 与上游 `source_netease.rs` 的 `UA`（§16.2）。
+
+### 16.2 注入接通：预算 → `ClientProfile` → `with_transport`
+
+上游 97c94da 公开了 `transport` 接缝（`ClientProfile`/`Http`/
+`ReqwestTransport`/`Transport` 与每个 provider 的 `with_transport`；QQ 音乐
+与咪咕是 `with_transports(Http, Http)`）。voicefox 侧三件：
+
+- **预算 cell**（`adapter_musid::network_budget`）：
+  `lx_source::configure_network` 除重建内置音源的全局客户端外，同时调
+  `network_budget::set(proxy_url, timeout_secs)`：记下预算，与原值不同时
+  「代数」加一。缺省（无代理、15 秒）与 `lx_source::http` 的缺省、musid-dli
+  的 `ClientProfile::provider_default` 同值。
+- **句柄翻译**（`adapter_musid::transport_live`）：
+  `http_for(&budget)` = `Http::from_profile(api_profile(budget))`，
+  `listen_http_for` 同理但 `redirect_none: true`。`api_profile` 只动两个字
+  段：`timeout`（夹 1..=300 秒，与 `http::configure` 同一夹法）与 `proxy`
+  （去首尾空白，空串等于不走代理），其余保持 provider 缺省。该模块只在
+  本构建至少编入一个按源子 feature 时编译（musid-dli 只在带 reqwest 的
+  feature 下才有这些类型）。
+- **跟得上变化的句柄**（`transport_live::LiveTransport`，实现 musid-dli
+  `Transport`）：每次请求取「当下预算」建的句柄；代数变了就在该次请求上
+  重建一次（每句柄一次），之后复用。设置页在运行中改代理/超时时，旧音源
+  按请求取新客户端（`http::client()`），musid 侧由此同步生效，不再需要
+  重启。
+
+装配点（`musid_bootstrap.rs`）：九个单句柄源
+`XxxProvider::with_transport(http_for(transport))`，网易云除外，它用自己的
+`netease_http_for`（见下文逐 provider 对照）；qqmusic/migu
+`with_transports(http_for, listen_http_for)`（第二句柄不跟随重定向，302 的
+`Location` 才读得到，与其 `new()` 同形）。无参 `new()` 在 voicefox 里不再
+出现。`SourceManager::new` 直装的 joox/qianqian 取
+`network_budget::current()`：启动顺序是先 `configure_network` 再
+`SourceManager::new`（`app/src/context.rs`、`runtime/src/lib.rs`），所以它
+们建在用户的预算上——原注释「musid-dli 0.2.1 起注入生效，真实预算随
+bootstrap 路径」失实（0.2.1 没有注入面，且 joox/qianqian 不在影子注册路
+径上），已改正。此前这两源是默认构建里仅有的 musid 适配面，代理配置对它
+们从不生效。
+
+逐 provider 对照上游 `new()` 的句柄配置（97c94da 十一个 provider 的 `new()`
+与 `with_transport(s)` 只差句柄）：九个是 `ClientProfile::provider_default()`；
+qqmusic/migu 的第二句柄多 `redirect_none: true`；**网易云多一个客户端级 UA**
+（`source_netease.rs` 的私有常量 `UA`，`NeteaseProvider::new()` 把它放进客户端
+配置）。网易云的普通请求都自带请求级 UA 与 Referer，只有失效兜底的 HEAD
+探测（`TransportRequest::head(&fallback)`）不带请求级头、靠客户端这一项。
+所以网易云用 `transport_live::netease_http_for`（通用配置加 `user_agent`），
+其余十个用 `http_for`/`listen_http_for`。voicefox 的 `NETEASE_UA` 是那个私有
+常量的镜像（写入时由脚本从上游源文件取值，两处字面量相等，110 字符）。
+
+**上游缺口（待上游处理）**：provider 自己的缺省客户端配置没有公开，宿主按
+`with_transport` 的文档「用 `ClientProfile` 带上自己的代理与超时」去建句柄，
+网易云的那个 HEAD 探测就会不带 UA 发出去。建议上游给 provider 公开「自己
+的缺省客户端配置」（如 `XxxProvider::client_profile() -> ClientProfile`），
+宿主以它为底只改 `proxy`/`timeout`；到时删除 voicefox 的镜像常量。
+
+不变的部分：宿主侧预算 `MUSID_ATTEMPT_BUDGET`（5s）与
+`MUSID_RESOLVE_BUDGET`（10s）仍是外层上限；musid provider 自己的总超时
+（原固 15s）现在跟 `network.timeout`。会话/登录链路不接线（§11.8 双栈零
+凭据流动）不变：注入的只是传输句柄。`AdapterMusicSource::transport_injection()`
+仍是装配时的预算记录（诊断用），之后的网络变化不回写——句柄自己跟上。
+
+### 16.3 上游行为变更对 voicefox 的影响（逐条对照上游 CHANGELOG Unreleased）
+
+- **joox/qianqian 的 HTTP 拒绝**（上游 F18）：403/404 不再压成可重试的
+  `Error::Network`，改为 `Error::Provider`（不可重试），文本
+  `provider joox failed: api request: HTTP 404`。适配层 `_ =>`
+  `FetchError::Other`，与其余九源的拒绝同类；`get_lyric_with_fallback` 的
+  `attempts` 把 `Other` 当「该源无词」继续回退，全链无词才记负缓存
+  （原 `Network` 类会保留 `last_error` 且不投毒）。结果：端口死掉时不再
+  每首歌都报网络错误，也不再被 musid 侧无谓重试。
+- **可重试失败保持类别**（F3）：连接失败/超时 → `Network`，429 →
+  `RateLimited`，5xx → `Unavailable`（原为不可重试的 `Provider`）。
+  适配层映射表（§9）不变，三种在 voicefox 侧分别是 `Network`/
+  `TooManyRequests`/`Network`。
+- **应答上限**（F4）：响应体超 16 MiB、解压超 8 MiB 直接失败
+  （`Error::Provider`，文本 `…: response body exceeds the … limit`），不再
+  整块读进内存。
+- **reqwest 失败文本不带 URL**（F2/F7）：签名参数不进错误文本与日志。
+- **酷我 web 主档标签**（F9）：`quality`/`format` 改按地址扩展名
+  （`.flac`/`.wav` → Lossless，其余 Unknown），原先写请求档位。适配层的
+  既有规则把 `StreamQuality::Unknown` 折成 `Quality::Low128` 并挂
+  `NOTE_QUALITY_UNKNOWN`（§2.4）：酷我无损请求经 web 主档拿到、地址不带
+  无损扩展名的流，voicefox 的标签从「Flac」变成「Low128（带备注）」，音频
+  本身不变。legacy kw 对同一 web 地址恒标 `High320`（`kw/url.rs:246`）——
+  三方标签本就互不相同，如实登记，映射不动。
+- **咪咕缺档**（F10）：请求的档位资源没有时降档到最近的低档并如实报告
+  `quality`（原 `NotFound`）；voicefox 得到可播地址而不是失败。
+- **无影响**：`resolve_candidates*` 的过期地址拒绝（F5，voicefox 直接调
+  `provider.resolve` 且自带 G4 过期判定）、下载引擎、`aggregate_search`、
+  LX JS 引擎——voicefox 未引入这些面（§11.8）。
+
+### 16.4 测试
+
+- 新增单测（默认构建即跑）：
+  `transport_live::tests::the_budget_changes_only_timeout_and_proxy`、
+  `a_live_transport_follows_the_network_budget_of_the_moment`（预算变 →
+  下一次请求换句柄；预算不变 → 不重建）、
+  `a_provider_on_the_live_handle_answers_from_the_current_budget`（真实
+  `JooxProvider` 经 `LiveTransport` 发请求，句柄是 mock，零网络）、
+  `configure_network_feeds_the_budget`（`lx_source::configure_network` 把预算
+  交给适配层）、
+  `qianqian_slice_tests::primary_sources_are_built_on_the_configured_network_budget`
+  （`SourceManager::new` 的主注册表适配面建在 `configure_network` 设下的
+  预算上）；qqmusic/migu 子 feature 下另有
+  `the_listen_handle_keeps_redirects_off`，netease 子 feature 下另有
+  `the_netease_handle_carries_the_client_level_ua`。改全局预算的测试都先取
+  `network_budget::lock_for_tests()` 串行化；持锁期间不跨 await（同步测试里
+  用私有 runtime 的 `block_on`）。
+- 11 个切片装配测试各加一条断言：装配分支建的句柄数（qqmusic/migu 两
+  个，其余一个）与每个句柄所用的预算（传入的那一份）；网易云另加一条：
+  装配建的是带客户端级 UA 的那个句柄。
+- 既有测试零改动通过：原样 voicefox 代码在 patched 库上的基线
+  `cargo test -p lx-source` 全绿（lib 287/0/2），说明上游的 20 条修复没有
+  破坏任何 fixture/parity 断言。
+
+### 16.5 门禁实跑（2026-12-05）
+
+本机离线镜像 `.github/workflows/ci.yml` 的 lint 与 musid-stack 两个 job，外加
+几步 CI 没有的覆盖，共 41 步，在定稿的工作树上全部 exit 0、clippy 零警告：
+
+- 格式 1 步：`cargo fmt --all -- --check`。
+- clippy 4 步（`-D warnings -A clippy::double_must_use`）：CI 的三步
+  （`-p lx-source` 的 adapter 变体、lyrics 变体、`--workspace`），加一步把
+  11 个单源与 local/lyrics-cache/artwork-local 三个切片 feature 各跑一遍
+  （14 个配置，CI 没有）。
+- `cargo tree` 门 3 步：默认树带 musid-dli；默认树恰好 `source-joox` 与
+  `source-qianqian`；`--no-default-features` 零 musid 边。
+- 编译覆盖 13 步：11 个单源 `cargo check`（CI），加
+  `--no-default-features --features musid-dli-adapter` 与
+  `--no-default-features`（CI 没有）。
+- 测试 20 步：adapter 变体与 lyrics 变体各 **346 过 / 0 败 / 9 忽略**
+  （lib 292；基线 lib 287，新增 5 例）；11 个源切片按 netease、qqmusic、
+  kugou、kuwo、migu、jamendo、apple、fivesing、bilibili、qianqian、joox
+  的顺序是 2+2+4+4+4+5+4+4+3+3+3；全源组合 `musid_dual_stack` +
+  `musid_parity` 44 过；`--lib` 全源组合 313 过（CI 没有）；`js_user_api`
+  4；local parity 11；lyrics-cache 292；artwork-local 5；默认基线
+  **346 过 / 0 败 / 9 忽略**。被忽略的是既有的 `#[ignore]` 在线
+  smoke/probe，没有跑。
+- 关默认 feature、只开一个源的配置（CI 不 lint）里只剩一条既有警告
+  （`adapter_musid.rs:49` 的 `ParsedLink` 未使用导入，HEAD 上同样存在）；
+  本次引入的三处按 feature 失去调用方的项都已按 feature 门控或标注。
+- 整个 workspace（门禁脚本之外另跑的一步）：
+  `cargo test --workspace --no-fail-fast` exit 0，**918 过 / 0 败 / 11 忽略**
+  （34 个结果行；9 个 crate 全部编译并链接，含 app crate 的 466 例；被忽略
+  的是既有的 `#[ignore]`）。CI 的 build job 跑 release 版，本机是 debug 版。
+
+未在本机跑的：三平台 build job（`cargo build --release`、
+`cargo test --release`，以及 Windows/macOS 打包）；也没有向任何真实音源发
+请求（全部测试离线，句柄是 mock 或内嵌地址）。
+
+CI 覆盖缺口（未改 `ci.yml`，登记在此）：`musid-stack` job 对 9 个非默认源
+只跑集成切片 `--test musid_<源>_slice`；`source/src/musid_bootstrap.rs` 里
+各源的 lib 装配测试（含本次新增的句柄断言）与 `transport_live::tests` 里按
+源门控的测试（qqmusic/migu 的重定向、netease 的客户端级 UA）只有
+`cargo test -p lx-source --features <全部 11 源 + lyrics> --lib` 这一步跑到，
+而这一步不在 `ci.yml` 里。
+
+种植缺陷 12 例（一次种一个，跑应当注意到它的那条测试，然后还原；整轮跑前
+跑后代码 diff 的 sha256 相同，`a0799a3878df1fe4`）：12 例全部被抓到。
+
+| # | 种下的缺陷 | 注意到它的测试 |
+| --- | --- | --- |
+| r1 | 酷狗装配退回无参 `KugouProvider::new()` | `kugou_assemble_branch_builds_the_real_provider` |
+| r2 | 句柄不再比较代数（预算变了也不重建） | `a_live_transport_follows_the_network_budget_of_the_moment`、`a_provider_on_the_live_handle_answers_from_the_current_budget` |
+| r3 | 主注册表的千千用占位预算 `(None, 15)` | `primary_sources_are_built_on_the_configured_network_budget` |
+| r4 | 第二句柄跟随重定向 | `the_listen_handle_keeps_redirects_off` |
+| r5 | `configure_network` 永远写缺省预算 | `configure_network_feeds_the_budget` |
+| r6 | 配置丢掉代理 | `the_budget_changes_only_timeout_and_proxy` |
+| r7 | `network_budget::set` 不递增代数 | 同 r2 的两个 |
+| r8 | 空白代理算一次变化（多一次重建） | `a_live_transport_follows_the_network_budget_of_the_moment` |
+| r9 | 配置丢掉超时 | `the_budget_changes_only_timeout_and_proxy` |
+| r10 | 酷狗装配用静态缺省句柄（不跟网络变化） | `kugou_assemble_branch_builds_the_real_provider` |
+| r11 | 网易云装配退回通用句柄（丢客户端级 UA） | `netease_assemble_branch_builds_the_real_provider` |
+| r12 | 网易云配置去掉 UA | `the_netease_handle_carries_the_client_level_ua` |

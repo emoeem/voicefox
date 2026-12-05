@@ -1,4 +1,4 @@
-//! musid-dli（crates.io 0.2.0）与 lx-core / lx-source 的模型映射层（V0）+ 双栈
+//! musid-dli（0.2.1 线）与 lx-core / lx-source 的模型映射层（V0）+ 双栈
 //! 适配源（V1）。
 //!
 //! feature `musid-dli-adapter` 门控，默认构建（V4 起）带 joox/qianqian 适配边。V0 硬边界：
@@ -24,10 +24,10 @@
 //! - 备用 URL 顺序契约与 musid-dli `ordered_fallback_urls` 逐字一致
 //!   （legacy 先、结构化后、trim、去空、keep-first 去重、primary 不含）。
 //!
-//! Transport 注入缺口（如实上报）：musid-dli 0.2.0 的 `transport` 模块是
-//! `pub(crate)`，`with_transport` 同样未公开，voicefox 的代理/超时预算在
-//! 0.2.0 上无法注入；V0 以 [`TransportInjection`] 显式占位记录预算，
-//! proxy/超时继续只驱动 voicefox 内置音源。升级前置见设计文档 §4。
+//! Transport 注入（上游 97c94da 起接通，设计文档 §16；§4/§11.7 的缺口是
+//! 0.2.0/0.2.1 上的历史登记）：[`TransportInjection`] 记录 voicefox 的
+//! 代理/超时预算，[`network_budget`] 记住 `configure_network` 设下的那一份，
+//! `transport_live` 把预算翻成 musid-dli 句柄并在预算变化后跟上。
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -842,17 +842,15 @@ pub fn qr_login_result_from_poll(poll: &QrLoginPoll) -> QrLoginResult {
 }
 
 // ---------------------------------------------------------------------------
-// Transport 注入占位（硬发现的如实上报面）
+// Transport 注入（musid-dli 97c94da 起接通，docs/MUSID_DLI_ADAPTER.md §16）
 // ---------------------------------------------------------------------------
 
-/// voicefox 代理/超时预算的显式占位。
+/// voicefox 代理/超时预算的记录，也是 musid-dli 句柄的来源。
 ///
-/// musid-dli 0.2.0 的 `transport` 模块是 `pub(crate)`（其 `src/lib.rs:40-54`），
-/// provider 的 `with_transport` 同样未公开：voicefox 的代理/超时在 0.2.0 上
-/// **无法注入**。本结构只记录宿主预算（设置页/诊断可读），不做任何注入；
-/// 上游公开 transport 接缝后这里升级为真正的构造函数
-/// （`docs/MUSID_DLI_ADAPTER.md` §4/§8）。proxy/超时当前只驱动 voicefox
-/// 内置音源（`lx_source::http::configure`）。
+/// 装配点（`musid_bootstrap`）与 `SourceManager::new` 用它构造每个
+/// musid-dli provider 的句柄：总超时与代理是 voicefox 的预算，其余保持
+/// musid-dli 的 provider 缺省（[`Self::for_network`] / [`Self::new`] 记录，
+/// [`super::transport_live`] 翻译并建句柄）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransportInjection {
     proxy_url: Option<String>,
@@ -869,6 +867,15 @@ impl TransportInjection {
         }
     }
 
+    /// [`Self::new`] 的 `configure_network` 入参形状：代理去首尾空白，空串
+    /// 或纯空白等于不走代理（`None`）。
+    pub fn for_network(proxy_url: &str, timeout_secs: u64) -> Self {
+        Self::new(
+            (!proxy_url.trim().is_empty()).then(|| proxy_url.trim().to_string()),
+            timeout_secs,
+        )
+    }
+
     /// 已记录的代理地址（`None` = 不走代理）。
     pub fn proxy_url(&self) -> Option<&str> {
         self.proxy_url.as_deref()
@@ -877,6 +884,522 @@ impl TransportInjection {
     /// 已记录的总超时（秒）。
     pub fn timeout_secs(&self) -> u64 {
         self.timeout_secs
+    }
+}
+
+/// voicefox 的网络预算，每个 musid-dli provider 句柄的共同来源。
+///
+/// `lx_source::configure_network` 把预算记在这里。之后装配的 provider 从
+/// [`current`] 取预算：默认构建里的 joox/qianqian 由 `SourceManager::new`
+/// 装配进主注册表，那里拿不到网络配置入参。已经装配的 provider 握着句柄
+/// 不放，[`super::transport_live`] 让它在预算变化后的第一次请求上换用新
+/// 句柄，与旧音源按请求取新客户端（`lx_source::http::client`）同步。缺省
+/// 值（无代理、15 秒）与 `lx_source::http` 的缺省和 musid-dli 的
+/// `ClientProfile::provider_default` 同值。
+pub(crate) mod network_budget {
+    use super::TransportInjection;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{OnceLock, RwLock};
+
+    fn cell() -> &'static RwLock<TransportInjection> {
+        static CELL: OnceLock<RwLock<TransportInjection>> = OnceLock::new();
+        CELL.get_or_init(|| RwLock::new(TransportInjection::new(None, 15)))
+    }
+
+    /// 每次 [`set`] 改动预算加一；一个已装配的句柄记着自己按哪一代建的。
+    pub(crate) static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+    /// 当前的预算。
+    pub(crate) fn current() -> TransportInjection {
+        cell()
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// 记录预算；与原值不同时代数加一。入参与 `lx_source::http::configure`
+    /// 同形（`proxy_url` 空串等于不走代理）。
+    pub(crate) fn set(proxy_url: &str, timeout_secs: u64) {
+        let budget = TransportInjection::for_network(proxy_url, timeout_secs);
+        let previous = current();
+        *cell()
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = budget.clone();
+        if previous != budget {
+            // 先写预算再加息代数：读到新代数的请求一定读到新预算。
+            GENERATION.fetch_add(1, Ordering::Release);
+            // 代理地址不进日志：URL 可能带 `user:password@`。
+            tracing::debug!(
+                timeout_secs = budget.timeout_secs(),
+                proxied = budget.proxy_url().is_some(),
+                "musid-dli 网络预算已更新：已装配的 provider 在下一次请求时换用新句柄"
+            );
+        }
+    }
+
+    /// 测试串行化：改全局预算的测试都先拿这把锁，谁也不会插在别人的
+    /// 「设置—断言」中间（代数因此也不会在别人断言「没重建」时变）。
+    #[cfg(test)]
+    pub(crate) fn lock_for_tests() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
+        LOCK.get_or_init(|| std::sync::Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// 预算 → musid-dli provider 句柄（docs/MUSID_DLI_ADAPTER.md §16）。
+///
+/// 只在本构建至少编入一个按源子 feature 时编译：musid-dli 只在它带
+/// reqwest 的 feature 下才有 `Http`/`ClientProfile`/`Transport`，一个
+/// provider 都装配不了的构建里没有可注入的东西。
+#[cfg(any(
+    feature = "musid-dli-adapter-netease",
+    feature = "musid-dli-adapter-qqmusic",
+    feature = "musid-dli-adapter-kugou",
+    feature = "musid-dli-adapter-kuwo",
+    feature = "musid-dli-adapter-migu",
+    feature = "musid-dli-adapter-jamendo",
+    feature = "musid-dli-adapter-apple",
+    feature = "musid-dli-adapter-fivesing",
+    feature = "musid-dli-adapter-bilibili",
+    feature = "musid-dli-adapter-qianqian",
+    feature = "musid-dli-adapter-joox"
+))]
+pub(crate) mod transport_live {
+    use super::{TransportInjection, network_budget};
+    use musid_dli::{
+        ClientProfile, Transport, TransportError, TransportRequest, TransportResponse,
+    };
+    use std::sync::atomic::Ordering;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    /// 按当下的预算重建一个句柄。
+    type Rebuild = Arc<dyn Fn(&TransportInjection) -> Arc<dyn Transport> + Send + Sync>;
+
+    /// 预算翻成 musid-dli 的 API 句柄配置：总超时夹在 1..=300 秒（与
+    /// `lx_source::http::configure` 同一夹法），代理去首尾空白、空串等于
+    /// 不走代理，其余字段保持 musid-dli 的 provider 缺省。
+    fn api_profile(budget: &TransportInjection) -> ClientProfile {
+        ClientProfile {
+            timeout: Some(Duration::from_secs(budget.timeout_secs().clamp(1, 300))),
+            proxy: budget
+                .proxy_url()
+                .map(str::trim)
+                .filter(|proxy| !proxy.is_empty())
+                .map(str::to_owned),
+            ..ClientProfile::provider_default()
+        }
+    }
+
+    /// QQ 音乐登录跳转链与咪咕听歌端点的第二个句柄：不跟随重定向，302 的
+    /// `Location` 才读得到（与两个 provider 的 `new()` 同形）。
+    #[cfg(any(
+        feature = "musid-dli-adapter-qqmusic",
+        feature = "musid-dli-adapter-migu"
+    ))]
+    fn listen_profile(budget: &TransportInjection) -> ClientProfile {
+        ClientProfile {
+            redirect_none: true,
+            ..api_profile(budget)
+        }
+    }
+
+    /// 网易云 API 句柄的客户端级 UA，与上游 `NeteaseProvider::new()` 放进
+    /// 客户端配置的那个常量同值（musid-dli 97c94da `source_netease.rs` 的
+    /// `const UA`，上游未公开）。上游把普通请求的 UA 与 Referer 放在请求级
+    /// 头上，只有失效兜底的 HEAD 探测不带请求级头、靠客户端这一项：宿主注入
+    /// 句柄时得自己补上。换上游提交时对照一次那个常量（§16.1）。
+    #[cfg(feature = "musid-dli-adapter-netease")]
+    const NETEASE_UA: &str = concat!(
+        "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 ",
+        "Chrome/91.0.4472.164 NeteaseMusicDesktop/3.0.18.203152"
+    );
+
+    /// 网易云 API 句柄的配置：通用配置加客户端级 UA，其余字段不动。
+    #[cfg(feature = "musid-dli-adapter-netease")]
+    fn netease_profile(budget: &TransportInjection) -> ClientProfile {
+        ClientProfile {
+            user_agent: Some(NETEASE_UA.to_owned()),
+            ..api_profile(budget)
+        }
+    }
+
+    /// 按当下的预算发请求的 musid-dli [`Transport`]。设置页在运行中改代理
+    /// 或超时会调 `lx_source::configure_network`，旧音源按请求取新客户端；
+    /// 装配好的 provider 握着句柄不放，所以句柄后面放这一层：每次请求取
+    /// 当下预算建的句柄，预算变化后的第一次请求重建一次，之后复用。
+    struct LiveTransport {
+        /// 句柄按哪一代预算建的，和句柄本身。
+        built: Mutex<(u64, Arc<dyn Transport>)>,
+        rebuild: Rebuild,
+    }
+
+    impl LiveTransport {
+        fn new(budget: &TransportInjection, rebuild: Rebuild) -> Self {
+            // 代数先于建句柄读取：建的过程中预算变了，这个按旧预算建的
+            // 句柄会被记成旧的一代，下一次请求就重建。
+            let generation = network_budget::GENERATION.load(Ordering::Acquire);
+            Self {
+                built: Mutex::new((generation, rebuild(budget))),
+                rebuild,
+            }
+        }
+
+        fn handle(&self) -> Arc<dyn Transport> {
+            let mut built = self.built.lock().unwrap_or_else(|e| e.into_inner());
+            let generation = network_budget::GENERATION.load(Ordering::Acquire);
+            if built.0 != generation {
+                let budget = network_budget::current();
+                #[cfg(test)]
+                note_built(&budget);
+                *built = (generation, (self.rebuild)(&budget));
+            }
+            built.1.clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Transport for LiveTransport {
+        async fn send(
+            &self,
+            request: &TransportRequest,
+        ) -> Result<TransportResponse, TransportError> {
+            self.handle().send(request).await
+        }
+    }
+
+    /// 按预算建一个 API 句柄；之后的网络变化它会自动跟上。只开 netease
+    /// 子 feature 的构建里没有调用方（网易云用自己的句柄）。
+    #[allow(dead_code)]
+    pub(crate) fn http_for(budget: &TransportInjection) -> musid_dli::Http {
+        build(budget, |budget| {
+            Arc::new(musid_dli::ReqwestTransport::from_profile(&api_profile(
+                budget,
+            )))
+        })
+    }
+
+    /// 按预算建第二个句柄（不跟随重定向），同样跟上之后的网络变化。
+    #[cfg(any(
+        feature = "musid-dli-adapter-qqmusic",
+        feature = "musid-dli-adapter-migu"
+    ))]
+    pub(crate) fn listen_http_for(budget: &TransportInjection) -> musid_dli::Http {
+        build(budget, |budget| {
+            Arc::new(musid_dli::ReqwestTransport::from_profile(&listen_profile(
+                budget,
+            )))
+        })
+    }
+
+    /// 按预算建网易云的 API 句柄（带客户端级 UA），同样跟上之后的网络变化。
+    #[cfg(feature = "musid-dli-adapter-netease")]
+    pub(crate) fn netease_http_for(budget: &TransportInjection) -> musid_dli::Http {
+        build(budget, |budget| {
+            #[cfg(test)]
+            note_client_ua_handle();
+            Arc::new(musid_dli::ReqwestTransport::from_profile(&netease_profile(
+                budget,
+            )))
+        })
+    }
+
+    fn build(
+        budget: &TransportInjection,
+        rebuild: impl Fn(&TransportInjection) -> Arc<dyn Transport> + Send + Sync + 'static,
+    ) -> musid_dli::Http {
+        #[cfg(test)]
+        note_built(budget);
+        musid_dli::Http::new(LiveTransport::new(budget, Arc::new(rebuild)))
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        /// 本线程按哪些预算建过句柄（重建也算），旧的在前。测试只读自己
+        /// 线程的，互不串扰。
+        static BUILT: std::cell::RefCell<Vec<TransportInjection>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    #[cfg(test)]
+    fn note_built(budget: &TransportInjection) {
+        BUILT.with(|built| built.borrow_mut().push(budget.clone()));
+    }
+
+    /// 本线程按哪些预算建过 musid-dli 句柄（装配点或重建），旧的在前。
+    #[cfg(test)]
+    pub(crate) fn transports_built_on_this_thread() -> Vec<TransportInjection> {
+        BUILT.with(|built| built.borrow().clone())
+    }
+
+    /// 跑一遍 `build`，返回它在本线程建的 musid-dli 句柄与各句柄所用的
+    /// 预算，旧的在前。
+    #[cfg(test)]
+    pub(crate) fn handles_built_by(build: impl FnOnce()) -> Vec<TransportInjection> {
+        let before = transports_built_on_this_thread().len();
+        build();
+        transports_built_on_this_thread()[before..].to_vec()
+    }
+
+    #[cfg(all(test, feature = "musid-dli-adapter-netease"))]
+    thread_local! {
+        /// 本线程建过几个带客户端级 UA 的句柄（只有网易云）。装配测试靠它
+        /// 分辨网易云拿到的是自己的句柄还是通用句柄。
+        static BUILT_WITH_CLIENT_UA: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[cfg(all(test, feature = "musid-dli-adapter-netease"))]
+    fn note_client_ua_handle() {
+        BUILT_WITH_CLIENT_UA.with(|built| built.set(built.get() + 1));
+    }
+
+    /// 本线程建过几个带客户端级 UA 的 musid-dli 句柄（装配点或重建）。
+    #[cfg(all(test, feature = "musid-dli-adapter-netease"))]
+    pub(crate) fn client_ua_handles_built_on_this_thread() -> usize {
+        BUILT_WITH_CLIENT_UA.with(|built| built.get())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use musid_dli::MockTransport;
+
+        #[cfg(feature = "musid-dli-adapter-joox")]
+        fn refused(status: u16) -> TransportResponse {
+            TransportResponse {
+                status,
+                headers: Vec::new(),
+                url: None,
+                body: b"{}".to_vec(),
+            }
+        }
+
+        /// 每个句柄用它建句柄时的预算回答：`<超时>|<代理>`。
+        fn answer_with_budget(budget: &TransportInjection) -> Arc<dyn Transport> {
+            Arc::new(MockTransport::single(TransportResponse {
+                status: 200,
+                headers: Vec::new(),
+                url: None,
+                body: format!(
+                    "{}|{}",
+                    budget.timeout_secs(),
+                    budget.proxy_url().unwrap_or("direct")
+                )
+                .into_bytes(),
+            }))
+        }
+
+        /// One request, run to completion on a private current-thread
+        /// runtime. The tests hold a lock the whole time, so they are plain
+        /// `#[test]`s and no lock is held across an await.
+        fn send(transport: &LiveTransport) -> String {
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("a runtime for the test")
+                .block_on(body_of(transport))
+        }
+
+        async fn body_of(transport: &LiveTransport) -> String {
+            String::from_utf8(
+                transport
+                    .send(&TransportRequest::get("http://example.invalid/"))
+                    .await
+                    .expect("the mock answers")
+                    .body,
+            )
+            .expect("the mock answers in UTF-8")
+        }
+
+        /// 预算进的是 musid-dli 的 provider 缺省配置上的两个字段：超时按
+        /// voicefox 的夹法（1..=300 秒），代理去空白、空串等于不走代理，
+        /// 其余字段原样。
+        #[test]
+        fn the_budget_changes_only_timeout_and_proxy() {
+            let default = api_profile(&TransportInjection::new(None, 15));
+            assert_eq!(
+                format!("{default:?}"),
+                format!("{:?}", ClientProfile::provider_default()),
+                "the default budget is musid-dli's own provider preset"
+            );
+
+            let proxied = api_profile(&TransportInjection::new(
+                Some("  http://127.0.0.1:7890 ".to_string()),
+                30,
+            ));
+            assert_eq!(proxied.timeout, Some(Duration::from_secs(30)));
+            assert_eq!(proxied.proxy.as_deref(), Some("http://127.0.0.1:7890"));
+            assert!(!proxied.redirect_none);
+            assert_eq!(proxied.connect_timeout, None);
+            assert_eq!(proxied.user_agent, None);
+
+            for (recorded, clamped) in [(0, 1), (999, 300), (45, 45)] {
+                assert_eq!(
+                    api_profile(&TransportInjection::new(None, recorded)).timeout,
+                    Some(Duration::from_secs(clamped)),
+                    "the timeout is clamped the way lx_source::http clamps it"
+                );
+            }
+            for blank in ["", "   "] {
+                assert_eq!(
+                    api_profile(&TransportInjection::new(Some(blank.to_string()), 15)).proxy,
+                    None,
+                    "a blank proxy is no proxy"
+                );
+            }
+            assert_eq!(
+                TransportInjection::for_network("  ", 15),
+                TransportInjection::new(None, 15)
+            );
+            assert_eq!(
+                TransportInjection::for_network(" http://127.0.0.1:7890 ", 20),
+                TransportInjection::new(Some("http://127.0.0.1:7890".to_string()), 20)
+            );
+        }
+
+        /// The second handle of QQ Music and Migu never follows a redirect,
+        /// whatever the budget.
+        #[cfg(any(
+            feature = "musid-dli-adapter-qqmusic",
+            feature = "musid-dli-adapter-migu"
+        ))]
+        #[test]
+        fn the_listen_handle_keeps_redirects_off() {
+            let budget = TransportInjection::new(Some("http://127.0.0.1:7890".to_string()), 30);
+            let listen = listen_profile(&budget);
+            assert!(listen.redirect_none);
+            assert_eq!(listen.timeout, Some(Duration::from_secs(30)));
+            assert_eq!(listen.proxy.as_deref(), Some("http://127.0.0.1:7890"));
+            assert!(
+                !api_profile(&budget).redirect_none,
+                "the API handle follows redirects as before"
+            );
+        }
+
+        /// The NetEase handle is the generic one plus the client-level UA its
+        /// `new()` carries: every other request sets the UA itself, only the
+        /// dead-fallback HEAD probe relies on the client for it.
+        #[cfg(feature = "musid-dli-adapter-netease")]
+        #[test]
+        fn the_netease_handle_carries_the_client_level_ua() {
+            let budget = TransportInjection::new(Some("http://127.0.0.1:7890".to_string()), 30);
+            let expected = ClientProfile {
+                timeout: Some(Duration::from_secs(30)),
+                connect_timeout: None,
+                redirect_none: false,
+                user_agent: Some(NETEASE_UA.to_owned()),
+                proxy: Some("http://127.0.0.1:7890".to_string()),
+                pool_idle_timeout: None,
+                pool_max_idle_per_host: None,
+                tcp_keepalive: None,
+            };
+            assert_eq!(
+                format!("{:?}", netease_profile(&budget)),
+                format!("{expected:?}")
+            );
+            assert!(
+                NETEASE_UA.ends_with("NeteaseMusicDesktop/3.0.18.203152"),
+                "the UA mirrors the one NeteaseProvider::new() puts on its client"
+            );
+            assert_eq!(
+                api_profile(&budget).user_agent,
+                None,
+                "the other providers' new() carry no client-level UA"
+            );
+        }
+
+        /// A handle follows the network budget of the moment: the first
+        /// request after the budget changed (what `configure_network` does)
+        /// went through a rebuilt handle, and a budget set to the same value
+        /// again rebuilds nothing.
+        #[test]
+        fn a_live_transport_follows_the_network_budget_of_the_moment() {
+            let _serial = network_budget::lock_for_tests();
+            let transport = LiveTransport::new(
+                &TransportInjection::new(None, 15),
+                Arc::new(answer_with_budget),
+            );
+            assert_eq!(send(&transport), "15|direct");
+
+            network_budget::set("http://127.0.0.1:7890", 30);
+            assert_eq!(
+                send(&transport),
+                "30|http://127.0.0.1:7890",
+                "the first request after the change went through a handle on the new budget"
+            );
+
+            network_budget::set("", 15);
+            assert_eq!(send(&transport), "15|direct");
+
+            let built = transports_built_on_this_thread().len();
+            network_budget::set("", 15);
+            network_budget::set("   ", 15);
+            assert_eq!(send(&transport), "15|direct");
+            assert_eq!(
+                transports_built_on_this_thread().len(),
+                built,
+                "a budget that did not change rebuilds nothing"
+            );
+        }
+
+        /// `configure_network` is the one entry point: whatever it sets is
+        /// the budget providers are assembled on from then on. A blank proxy
+        /// and a one-second difference keep the legacy client as it was.
+        #[test]
+        fn configure_network_feeds_the_budget() {
+            let _serial = network_budget::lock_for_tests();
+            crate::configure_network("", 16);
+            let budget = network_budget::current();
+            crate::configure_network("", 15);
+            assert_eq!(
+                budget,
+                TransportInjection::new(None, 16),
+                "configure_network must hand the budget to the musid-dli adapter"
+            );
+        }
+
+        /// A real provider built on the live handle sends through it, and
+        /// through the new handle after the budget changes. A handle built for
+        /// the default budget answers 404 and one built for another budget
+        /// answers 403, so the provider's own error text shows which handle
+        /// answered. No request leaves the process: the handle is a mock.
+        #[cfg(feature = "musid-dli-adapter-joox")]
+        #[test]
+        fn a_provider_on_the_live_handle_answers_from_the_current_budget() {
+            let _serial = network_budget::lock_for_tests();
+            use musid_dli::provider::TrackSearch;
+
+            let http = build(&TransportInjection::new(None, 15), |budget| {
+                let status = if budget.timeout_secs() == 15 {
+                    404
+                } else {
+                    403
+                };
+                Arc::new(MockTransport::single(refused(status)))
+            });
+            let provider = musid_dli::source_joox::JooxProvider::with_transport(http);
+            let query = musid_dli::SearchQuery::new("x");
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .expect("a runtime for the test");
+            let search = || runtime.block_on(provider.search(&query));
+
+            let error = search().expect_err("a refusal is an error");
+            assert_eq!(error.category(), musid_dli::error::ErrorCategory::Provider);
+            assert!(
+                error.to_string().contains("HTTP 404"),
+                "the handle built for the default budget answered: {error}"
+            );
+
+            network_budget::set("", 30);
+            let error = search().expect_err("a refusal is an error");
+            assert!(
+                error.to_string().contains("HTTP 403"),
+                "after the change the handle built for the new budget answered: {error}"
+            );
+            network_budget::set("", 15);
+        }
     }
 }
 
@@ -956,7 +1479,9 @@ pub struct AdapterMusicSource {
     albums: Option<Arc<dyn MdAlbumProvider>>,
     #[cfg(feature = "musid-dli-adapter")]
     links: Option<Arc<dyn MdLinkResolver>>,
-    /// voicefox 代理/超时预算记录（§4：0.2.0 无法注入，仅登记供诊断）。
+    /// 装配时记录的 voicefox 代理/超时预算（诊断可读）。装配点用它建
+    /// provider 的句柄；之后的 `configure_network` 调用改的是句柄本身
+    /// （`transport_live`），这里的记录不随之变。
     transport: TransportInjection,
 }
 
@@ -1017,7 +1542,7 @@ impl AdapterMusicSource {
         self
     }
 
-    /// 已登记的 voicefox 网络（代理/超时）预算。
+    /// 装配时记录的 voicefox 网络（代理/超时）预算。
     pub fn transport_injection(&self) -> &TransportInjection {
         &self.transport
     }
@@ -2759,14 +3284,19 @@ mod tests {
         assert!(matches!(anonymous.status, LxQrLoginStatus::Success));
     }
 
-    // --- Transport 占位 ---
+    // --- Transport 注入 ---
 
     #[test]
-    fn transport_injection_placeholder_records_budget() {
+    fn transport_injection_records_the_budget() {
         let injection = TransportInjection::new(Some("http://127.0.0.1:7890".to_string()), 30);
         assert_eq!(injection.proxy_url(), Some("http://127.0.0.1:7890"));
         assert_eq!(injection.timeout_secs(), 30);
         assert_eq!(TransportInjection::new(None, 15).proxy_url(), None);
+        assert_eq!(
+            TransportInjection::for_network("  http://127.0.0.1:7890  ", 30),
+            injection,
+            "the configure_network shape trims the proxy"
+        );
     }
 
     // --- 歌词跨源补全候选（LyricSearchResult 专属映射，非 Track 复用） ---
