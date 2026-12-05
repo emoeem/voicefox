@@ -968,6 +968,7 @@ pub fn rewrite_netease_host(url: &str) -> String {
     }
 }
 
+#[cfg(test)]
 fn staging_path(dest: &Path) -> PathBuf {
     staging_path_for(dest, "")
 }

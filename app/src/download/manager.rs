@@ -713,8 +713,17 @@ impl DownloadManager {
                     format!("下载完成 → {}", dest.display())
                 };
                 let _ = notify.send(AppAction::ShowNotification(Notification::success(message)));
-                // 同步放在完成提示之后：上传可能耗时，不应该拖慢「下载完成」的反馈。
-                self.sync_to_webdav(&dest, &settings, &notify).await;
+                // 上传丢到后台：它可能很慢，不能占着下载并发名额，
+                // 也不该拖慢「下载完成」的反馈。
+                let uploader = Arc::clone(&self);
+                let upload_dest = dest.clone();
+                let upload_settings = settings.clone();
+                let upload_notify = notify.clone();
+                self.handle.spawn(async move {
+                    uploader
+                        .sync_to_webdav(&upload_dest, &upload_settings, &upload_notify)
+                        .await;
+                });
             }
             Ok(DownloadOutcome::Skipped { dest }) => {
                 tracing::info!("download skipped, file already exists: {}", dest.display());
