@@ -268,7 +268,9 @@ pub async fn get_song_url(song: &SongInfo, quality: Quality) -> Result<SongUrl, 
     verify_outer_url_playable(&url).await?;
     Ok(SongUrl {
         url,
-        quality,
+        // outer/url 固定回 128k 的 mp3，不能把请求档位写回去：下载侧会按档位
+        // 猜扩展名（flac 请求会存成 .flac，实际是 mp3）。
+        quality: Quality::Low128,
         duration: song.duration,
         cover_url: song.cover_url.clone(),
         qualities,

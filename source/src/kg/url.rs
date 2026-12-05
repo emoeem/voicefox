@@ -287,14 +287,14 @@ async fn fetch_url_v5(
     .await
     .map_err(|error| FetchError::Parse(error.to_string()))?;
 
-    let url = pick_response_url(&json).ok_or(FetchError::NotFound)?;
+    let (url, achieved) = pick_response_url(&json, quality).ok_or(FetchError::NotFound)?;
     let size = json["fileSize"]
         .as_u64()
         .or_else(|| json["data"]["fileSize"].as_u64())
         .filter(|size| *size > 0);
     Ok(SongUrl {
         url,
-        quality,
+        quality: achieved,
         duration: song.duration,
         cover_url: song.cover_url.clone(),
         qualities: song.qualities.iter().copied().collect(),
@@ -307,23 +307,99 @@ async fn fetch_url_v5(
     })
 }
 
+/// 档位到 v5 响应里那个键的映射。
+fn quality_key(quality: Quality) -> &'static str {
+    match quality {
+        Quality::Flac24 => "super",
+        Quality::Flac => "flac",
+        Quality::High320 => "320",
+        Quality::Low128 => "128",
+    }
+}
+
+/// 回到档位：键是响应里按档位分组的字段名。
+fn key_quality(key: &str) -> Quality {
+    match key {
+        "super" => Quality::Flac24,
+        "flac" => Quality::Flac,
+        "high" | "320" => Quality::High320,
+        _ => Quality::Low128,
+    }
+}
+
 /// 从 v5 响应里挑播放地址：顶层、`data` 下、以及按档位分组的 `flac/high/320/...`。
-fn pick_response_url(json: &serde_json::Value) -> Option<String> {
+///
+/// 分组是按档位并列给出的，固定顺序取第一个存在的会把 320 的请求取成 flac 的流，
+/// 而 `SongUrl.quality` 还写着 320，下载侧就按 320 的扩展名落盘。所以请求的档位
+/// 优先，其余按 super > flac > high/320 > 128 依次兜底，并返回真正选中的档位。
+fn pick_response_url(json: &serde_json::Value, requested: Quality) -> Option<(String, Quality)> {
     fn text(value: &serde_json::Value) -> Option<String> {
         let raw = value.as_str()?.trim();
         (!raw.is_empty()).then(|| raw.replace("\\/", "/"))
     }
+    // 顶层与 `data.url` 不带档位信息，按请求档位记，保持原来的行为。
     if let Some(url) = text(&json["url"]).or_else(|| text(&json["backup_url"])) {
-        return Some(url);
+        return Some((url, requested));
     }
     let data = &json["data"];
     if let Some(url) = text(&data["url"]).or_else(|| text(&data["backup_url"])) {
-        return Some(url);
+        return Some((url, requested));
     }
-    for key in ["flac", "high", "320", "128", "super"] {
+    let preferred = quality_key(requested);
+    let mut order = vec![preferred];
+    for key in ["super", "flac", "high", "320", "128"] {
+        if key != preferred {
+            order.push(key);
+        }
+    }
+    for key in order {
         if let Some(url) = text(&data[key]["url"]).or_else(|| text(&data[key]["backup_url"])) {
-            return Some(url);
+            return Some((url, key_quality(key)));
         }
     }
     None
+}
+
+#[cfg(test)]
+mod quality_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_requested_level_wins_when_several_are_present() {
+        let body = json!({"data": {
+            "flac": {"url": "http://cdn/song.flac"},
+            "320": {"url": "http://cdn/song.320.mp3"},
+            "128": {"url": "http://cdn/song.128.mp3"}
+        }});
+        let (url, quality) = pick_response_url(&body, Quality::High320).expect("应挑到地址");
+        assert_eq!(url, "http://cdn/song.320.mp3");
+        assert_eq!(quality, Quality::High320);
+    }
+
+    #[test]
+    fn a_missing_level_falls_back_and_reports_what_it_got() {
+        let body = json!({"data": {"320": {"url": "http://cdn/song.320.mp3"}}});
+        let (url, quality) = pick_response_url(&body, Quality::Flac).expect("应挑到地址");
+        assert_eq!(url, "http://cdn/song.320.mp3");
+        // 请求的是 FLAC，拿到的只有 320：档位必须跟着流走，否则下载侧按
+        // flac 的扩展名落盘，得到一个后缀骗人的文件。
+        assert_eq!(quality, Quality::High320);
+    }
+
+    #[test]
+    fn backup_url_is_used_when_the_main_one_is_absent() {
+        let body = json!({"data": {"flac": {"backup_url": "http://cdn/backup.flac"}}});
+        let (url, quality) = pick_response_url(&body, Quality::Flac).expect("应挑到地址");
+        assert_eq!(url, "http://cdn/backup.flac");
+        assert_eq!(quality, Quality::Flac);
+    }
+
+    #[test]
+    fn a_top_level_url_keeps_the_requested_level() {
+        let body = json!({"url": "http://cdn/plain.mp3"});
+        let (url, quality) = pick_response_url(&body, Quality::High320).expect("应挑到地址");
+        assert_eq!(url, "http://cdn/plain.mp3");
+        assert_eq!(quality, Quality::High320);
+    }
 }
