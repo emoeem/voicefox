@@ -1456,9 +1456,13 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    // 加载配置
+    // 先装日志订阅器再加载配置：`load` 里的告警（主题色无法识别回退、
+    // 配置版本高于当前支持）如果发生在 init_logging 之前，就发给了还没有
+    // 订阅器的全局 dispatcher，日志文件里根本没有，用户也无从得知。
+    // 两个函数用的是同一套路径解析，日志位置不会因此改变。
+    let expected_config_path = config::loader::resolve_path(&cli.config);
+    init_logging(&cli.log_level, &expected_config_path);
     let (cfg, config_path) = config::loader::load(&cli.config)?;
-    init_logging(&cli.log_level, &config_path);
     tracing::info!(
         "voicefox starting on {} ({})",
         std::env::consts::OS,

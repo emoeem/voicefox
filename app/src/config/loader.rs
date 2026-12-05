@@ -70,7 +70,7 @@ const VERSION_15_DEFAULT_SOURCES: &[SourceId] = &[
 
 /// 加载配置：优先读用户配置文件，否则用默认值
 pub fn load(custom_path: &str) -> anyhow::Result<(Config, PathBuf)> {
-    let config_path = resolve_config_path(custom_path);
+    let config_path = resolve_path(custom_path);
 
     match fs::read_to_string(&config_path) {
         Ok(content) => {
@@ -257,7 +257,11 @@ pub fn config_path() -> PathBuf {
     dir.join("config.toml")
 }
 
-fn resolve_config_path(custom_path: &str) -> PathBuf {
+/// 解析命令行给的配置文件路径（空串表示默认路径）。
+///
+/// 单独公开是为了让启动流程能在 `load` 之前就知道日志该写到哪里：
+/// 加载期的告警必须发到已经装好的订阅器上。
+pub fn resolve_path(custom_path: &str) -> PathBuf {
     let custom_path = custom_path.trim();
     if custom_path.is_empty() {
         return config_path();
@@ -329,10 +333,31 @@ static CONFIG_TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(test)]
 mod tests {
-    use super::{load, migrate_legacy_config};
+    use super::{load, migrate_legacy_config, resolve_path};
     use lx_core::keybinding::Action;
     use lx_core::model::config::{CURRENT_CONFIG_VERSION, Config, StatusBarItem};
     use lx_core::model::source::SourceId;
+
+    /// 启动流程要在 `load` 之前用同一条路径装日志，两次解析必须给同一个答案。
+    #[test]
+    fn resolving_a_path_matches_what_load_uses() {
+        let custom = std::env::temp_dir().join("voicefox-resolve-test/config.toml");
+        let custom = custom.to_string_lossy().into_owned();
+
+        assert_eq!(resolve_path(&custom), std::path::PathBuf::from(&custom));
+        // 空串走默认路径：必须以 voicefox/config.toml 结尾。
+        let default = resolve_path("  ");
+        assert!(
+            default.ends_with("voicefox/config.toml"),
+            "默认配置路径不对: {}",
+            default.display()
+        );
+        // `~/` 展开成 home，而不是当前目录下的 `~`。
+        if let Some(home) = dirs::home_dir() {
+            let expanded = resolve_path("~/tone.toml");
+            assert_eq!(expanded, home.join("tone.toml"));
+        }
+    }
 
     #[test]
     fn migrates_the_original_default_theme_to_mocha() {
