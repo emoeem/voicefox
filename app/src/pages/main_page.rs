@@ -208,6 +208,12 @@ impl MainPage {
         self.cover.force_reload();
     }
 
+    /// 队列筛选输入是否进行中。这期间按键归筛选框，全局快捷键必须让位：
+    /// 否则筛选取词里的 `n`、`b` 会切歌，`q` 会直接退出程序。
+    pub fn filter_active(&self) -> bool {
+        self.queue_filter_active
+    }
+
     fn filtered_indices(&self, songs: &[lx_core::model::song::SongInfo]) -> Vec<usize> {
         let query = self.queue_filter.trim().to_lowercase();
         if query.is_empty() {

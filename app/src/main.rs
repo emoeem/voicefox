@@ -2622,7 +2622,8 @@ fn run_app(
                         .unwrap_or_else(|e| e.into_inner())
                         .any_input_active()
                 || active_tab == NavTab::Favorites && favorites_page.input_mode()
-                || active_tab == NavTab::Playlists && playlists.input_active();
+                || active_tab == NavTab::Playlists && playlists.input_active()
+                || active_tab == NavTab::Main && main_page.filter_active();
             let notification_active = !ctx
                 .notifications
                 .read()
@@ -2782,12 +2783,14 @@ fn run_app(
             let playlists_input_mode = active_tab == NavTab::Playlists && playlists.input_active();
             let local_input_mode = active_tab == NavTab::LocalMusic && local_filter.is_active();
             let history_input_mode = active_tab == NavTab::History && history_filter.is_active();
+            let main_filter_active = active_tab == NavTab::Main && main_page.filter_active();
             let text_input_active = settings_input_mode
                 || search_input_mode
                 || favorites_input_mode
                 || playlists_input_mode
                 || local_input_mode
-                || history_input_mode;
+                || history_input_mode
+                || main_filter_active;
 
             if let Some(ref mut sync) = sync_overlay {
                 let phase = sync.state.lock().unwrap_or_else(|e| e.into_inner()).phase;
