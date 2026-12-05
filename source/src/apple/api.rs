@@ -4,8 +4,6 @@
 //! 内置的公开 JWT——从首页找到 `index-legacy~*.js`，再从中正则提取以 `eyJh`
 //! 开头的串即可，不需要账号。`media-user-token`（cookie）只有个人库才需要。
 
-use std::sync::OnceLock;
-
 use lx_core::model::playlist::{Playlist, PlaylistCategory};
 use lx_core::model::song::SongInfo;
 use lx_core::model::source::SourceId;
@@ -59,8 +57,48 @@ impl ApiError {
     }
 }
 
-/// 网页端内置的公开 token，进程内缓存一次。
-static TOKEN: OnceLock<String> = OnceLock::new();
+/// 网页端内置的公开 token。
+///
+/// 它是苹果前端发布时烤进脚本里的值，会随前端更新轮换；一旦轮换，缓存住的旧
+/// token 会被 AMP 接口 401，进程不重启就再也取不到数据。所以带 30 分钟有效期，
+/// 并且 401 时主动作废重抓。
+const TOKEN_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+fn token_cache() -> &'static std::sync::Mutex<Option<(String, std::time::Instant)>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(String, std::time::Instant)>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// 判断缓存里的 token 还能不能用。抽成纯函数是为了能直接测有效期。
+fn usable_token(
+    stored: &Option<(String, std::time::Instant)>,
+    now: std::time::Instant,
+) -> Option<String> {
+    let (token, stored_at) = stored.as_ref()?;
+    (now.saturating_duration_since(*stored_at) < TOKEN_TTL).then(|| token.clone())
+}
+
+fn cached_token() -> Option<String> {
+    let guard = token_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    usable_token(&guard, std::time::Instant::now())
+}
+
+fn store_token(token: &str) {
+    let mut guard = token_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    *guard = Some((token.to_string(), std::time::Instant::now()));
+}
+
+fn invalidate_token() {
+    let mut guard = token_cache()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    *guard = None;
+}
 
 /// 首页里引用的脚本路径。
 pub(super) fn script_path(homepage: &str) -> Option<String> {
@@ -88,8 +126,8 @@ pub(super) fn extract_tokens(script: &str) -> Vec<String> {
 }
 
 async fn token() -> Result<String, ApiError> {
-    if let Some(token) = TOKEN.get() {
-        return Ok(token.clone());
+    if let Some(token) = cached_token() {
+        return Ok(token);
     }
     let homepage = http::client()
         .get(HOME)
@@ -137,12 +175,11 @@ async fn token() -> Result<String, ApiError> {
         }
     }
     let token = token.ok_or_else(|| ApiError::Other("Apple Music token 全部不可用".to_string()))?;
-    let _ = TOKEN.set(token.clone());
+    store_token(&token);
     Ok(token)
 }
 
 async fn amp_get(uri: &str, params: &[(&str, &str)]) -> Result<Value, ApiError> {
-    let token = token().await?;
     let query = params
         .iter()
         .map(|(key, value)| {
@@ -159,17 +196,30 @@ async fn amp_get(uri: &str, params: &[(&str, &str)]) -> Result<Value, ApiError> 
     } else {
         format!("{AMP}{uri}?{query}")
     };
-    http::client()
-        .get(url)
-        .header("User-Agent", USER_AGENT)
-        .header("Authorization", format!("Bearer {token}"))
-        .header("Origin", HOME)
-        .send_with_retry(crate::http::RETRY_ATTEMPTS)
-        .await
-        .map_err(|error| ApiError::Network(error.to_string()))?
-        .json()
-        .await
-        .map_err(|error| ApiError::Parse(error.to_string()))
+    // 401 只重试一次：token 轮换后抓一次新的就够了，再失败说明不是 token 的事，
+    // 把错误交给调用方，别在这里死循环。
+    let mut refreshed = false;
+    loop {
+        let token = token().await?;
+        let response = http::client()
+            .get(&url)
+            .header("User-Agent", USER_AGENT)
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Origin", HOME)
+            .send_with_retry(crate::http::RETRY_ATTEMPTS)
+            .await
+            .map_err(|error| ApiError::Network(error.to_string()))?;
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED && !refreshed {
+            tracing::warn!("Apple Music 拒绝了缓存的 token，重新抓取一次");
+            invalidate_token();
+            refreshed = true;
+            continue;
+        }
+        return response
+            .json()
+            .await
+            .map_err(|error| ApiError::Parse(error.to_string()));
+    }
 }
 
 /// 封面模板：把 `{w}` / `{h}` 占位替换成具体尺寸。
@@ -491,6 +541,22 @@ fn query_value(link: &str, key: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_stale_token_is_not_reused() {
+        let now = std::time::Instant::now();
+        let fresh = Some(("eyJfresh".to_string(), now));
+        assert_eq!(
+            super::usable_token(&fresh, now),
+            Some("eyJfresh".to_string())
+        );
+        let stale = Some((
+            "eyJstale".to_string(),
+            now - super::TOKEN_TTL - std::time::Duration::from_secs(1),
+        ));
+        assert_eq!(super::usable_token(&stale, now), None);
+        assert_eq!(super::usable_token(&None, now), None);
+    }
+
     use super::*;
 
     #[test]
