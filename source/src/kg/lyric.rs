@@ -58,15 +58,36 @@ async fn search_lyric(
         _ => return Err(FetchError::NotFound),
     };
 
-    let first = &candidates[0];
-    let id = first["id"].as_str().unwrap_or("").to_string();
-    let accesskey = first["accesskey"].as_str().unwrap_or("").to_string();
-
-    if id.is_empty() {
-        return Err(FetchError::NotFound);
-    }
+    // 候选里第一条经常是同名不同版本（live、翻唱、伴奏），直接取 `[0]` 会把
+    // 别人的词配给这首歌。优先时长吻合的那条，其次按接口给的 score 排。
+    let best = candidates
+        .iter()
+        .filter(|candidate| {
+            candidate["id"]
+                .as_str()
+                .is_some_and(|id| !id.trim().is_empty())
+        })
+        .max_by_key(|candidate| rank_candidate(candidate, duration_secs))
+        .ok_or(FetchError::NotFound)?;
+    let id = best["id"].as_str().unwrap_or("").to_string();
+    let accesskey = best["accesskey"].as_str().unwrap_or("").to_string();
 
     Ok((id, accesskey))
+}
+
+/// 候选歌词的时长，单位秒。接口历史上给过毫秒和秒两种。
+fn candidate_secs(candidate: &serde_json::Value) -> Option<u64> {
+    let raw = candidate["duration"].as_u64()?;
+    Some(if raw >= 1000 { raw / 1000 } else { raw })
+}
+
+/// 候选排序键：先看时长是否吻合（差 5 秒内算同一版），再看接口给的 score。
+fn rank_candidate(candidate: &serde_json::Value, target_secs: u64) -> (u8, u64) {
+    let matches = candidate_secs(candidate)
+        .map(|secs| u8::from(secs.abs_diff(target_secs) <= 5))
+        .unwrap_or(0);
+    let score = candidate["score"].as_u64().unwrap_or(0);
+    (matches, score)
 }
 
 /// Step 2: 下载歌词（LRC 格式），base64 解码
@@ -309,5 +330,46 @@ mod tests {
             parsed.rlyric.as_deref(),
             Some("[01:01.234]ni hao\n[01:02.434]zai jian")
         );
+    }
+}
+
+#[cfg(test)]
+mod candidate_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn the_candidate_whose_length_matches_wins_over_the_first_one() {
+        let candidates = vec![
+            json!({"id": "1", "accesskey": "k1", "duration": 180000, "score": 100}),
+            json!({"id": "2", "accesskey": "k2", "duration": 260000, "score": 10}),
+        ];
+        let best = candidates
+            .iter()
+            .filter(|c| c["id"].as_str().is_some_and(|id| !id.trim().is_empty()))
+            .max_by_key(|c| rank_candidate(c, 260))
+            .expect("应有候选");
+        assert_eq!(best["id"], "2");
+    }
+
+    #[test]
+    fn a_seconds_valued_duration_is_understood() {
+        // 接口给过秒，也回过毫秒，两种都要认。
+        assert_eq!(candidate_secs(&json!({"duration": 260})), Some(260));
+        assert_eq!(candidate_secs(&json!({"duration": 260000})), Some(260));
+        assert_eq!(candidate_secs(&json!({})), None);
+    }
+
+    #[test]
+    fn candidates_without_a_length_rank_by_score() {
+        let candidates = vec![
+            json!({"id": "1", "score": 5}),
+            json!({"id": "2", "score": 9}),
+        ];
+        let best = candidates
+            .iter()
+            .max_by_key(|c| rank_candidate(c, 200))
+            .expect("应有候选");
+        assert_eq!(best["id"], "2");
     }
 }
