@@ -1937,6 +1937,7 @@ fn run_app(
                     if let Err(error) = ctx.persist_playback_session() {
                         tracing::warn!("save playback session failed: {error}");
                     }
+                    ctx.flush_config_now();
                     ctx.stop_player();
                     return Ok(());
                 }
@@ -3123,6 +3124,8 @@ fn run_app(
                         if let Err(error) = ctx.persist_playback_session() {
                             tracing::warn!("save playback session failed: {error}");
                         }
+                        // 防抖还没到点就退出时，2 秒内的设置改动会丢。
+                        ctx.flush_config_now();
                         ctx.stop_player();
                         return Ok(());
                     }

@@ -589,28 +589,52 @@ impl AppContext {
     pub fn flush_dirty_config(&self) -> bool {
         const DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(2);
         let due = {
-            let mut since = self
+            let since = self
                 .config_dirty_since
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            match *since {
-                Some(t) if t.elapsed() >= DEBOUNCE => {
-                    *since = None;
-                    true
-                }
-                _ => false,
-            }
+            matches!(*since, Some(t) if t.elapsed() >= DEBOUNCE)
         };
         if !due {
             return false;
         }
-        if let Err(error) = crate::config::loader::save(
-            &self.config.read().unwrap_or_else(|e| e.into_inner()),
-            &self.config_path,
-        ) {
-            tracing::warn!("save config failed: {error}");
+        self.save_dirty_config()
+    }
+
+    /// 退出前强制落盘，忽略 2 秒防抖；返回是否实际写入。
+    ///
+    /// 走 `persist_control_update` 的设置（音量以外的播放速度、声道、均衡器等）
+    /// 都只打脏标记，等周期循环里的防抖写盘。用户在 2 秒内退出时那次写盘
+    /// 根本不会发生，所以两个退出路径都要先调这里。
+    pub fn flush_config_now(&self) -> bool {
+        let pending = self
+            .config_dirty_since
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some();
+        if !pending {
+            return false;
         }
-        true
+        self.save_dirty_config()
+    }
+
+    /// 写盘一次；只有写成功才清掉脏标记，失败留给下一次重试。
+    fn save_dirty_config(&self) -> bool {
+        let config = self.config.read().unwrap_or_else(|e| e.into_inner());
+        match crate::config::loader::save(&config, &self.config_path) {
+            Ok(()) => {
+                drop(config);
+                *self
+                    .config_dirty_since
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
+                true
+            }
+            Err(error) => {
+                tracing::warn!("save config failed: {error}");
+                false
+            }
+        }
     }
 }
 
