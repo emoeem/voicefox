@@ -249,7 +249,7 @@ impl MusicSource for JsSource {
 
         tokio::task::spawn_blocking(move || {
             match Self::call_with_retry(&engine, "search", &source, &info) {
-                Ok(result) => parse_js_search_result(&result),
+                Ok(result) => parse_js_search_result(&result, &source),
                 Err(error) => Err(SearchError::Other(error)),
             }
         })
@@ -490,7 +490,15 @@ fn get_duration(value: &serde_json::Value) -> Duration {
     Duration::from_secs(hours * 3600 + minutes * 60 + seconds)
 }
 
-fn parse_js_search_result(result: &serde_json::Value) -> Result<SearchResult, SearchError> {
+/// 把脚本返回的搜索结果映射成歌曲列表。
+///
+/// `default_source` 是这份脚本自己声明的平台。以前缺 `source`/`platform` 字段时
+/// 一律填成 `"kw"`，于是所有插件源的歌都顶着酷我的标签进入去重、歌词负缓存和
+/// 内置源兜底，互相串源。
+fn parse_js_search_result(
+    result: &serde_json::Value,
+    default_source: &str,
+) -> Result<SearchResult, SearchError> {
     let list = result
         .get("list")
         .or_else(|| result.get("data"))
@@ -523,7 +531,7 @@ fn parse_js_search_result(result: &serde_json::Value) -> Result<SearchResult, Se
         let name = get_str(item, &["songname", "name", "title", "songName"]).unwrap_or_default();
         let singer =
             get_str(item, &["singer", "artist", "author", "singerName"]).unwrap_or_default();
-        let source = get_str(item, &["source", "platform"]).unwrap_or("kw");
+        let source = get_str(item, &["source", "platform"]).unwrap_or(default_source);
         let album_name =
             get_str(item, &["albumname", "album", "albumName", "album_name"]).unwrap_or_default();
         let album_id = get_str(item, &["albumid", "albumId", "album_id"]).unwrap_or_default();
@@ -571,6 +579,28 @@ fn parse_js_search_result(result: &serde_json::Value) -> Result<SearchResult, Se
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn items_without_a_platform_use_the_script_platform() {
+        let result = serde_json::json!({
+            "list": [
+                {"songmid": "1", "songname": "晴天", "singer": "周杰伦"},
+                {"songmid": "2", "songname": "夜曲", "singer": "周杰伦", "source": "wy"},
+            ]
+        });
+
+        let parsed = super::parse_js_search_result(&result, "tx").expect("应能解析");
+        assert_eq!(parsed.items.len(), 2);
+        assert_eq!(
+            parsed.items[0].extra.get("source").map(String::as_str),
+            Some("tx"),
+            "缺平台字段的条目应落到脚本自己的平台，而不是酷我"
+        );
+        assert_eq!(
+            parsed.items[1].extra.get("source").map(String::as_str),
+            Some("wy")
+        );
+    }
+
     use super::{extract_cover_response_url, extract_named_image_url};
 
     #[test]
