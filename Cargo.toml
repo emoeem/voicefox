@@ -65,7 +65,7 @@ thiserror = "2"
 anyhow = "1"
 
 # Config paths
-dirs = "6"
+dirs = "7"
 directories = "6"
 
 # Time
