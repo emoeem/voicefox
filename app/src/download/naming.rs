@@ -3,7 +3,9 @@
 //! 清理规则参考 MusicBot-Go `sanitizeFileName`：替换路径分隔符等非法字符，
 //! 并按 UTF-8 字节预算截断超长文件名。
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use lx_core::model::song::SongInfo;
 use lx_core::model::source::Quality;
@@ -181,6 +183,58 @@ pub fn unique_dest(dir: &Path, stem: &str, extension: &str) -> PathBuf {
     candidate
 }
 
+/// 本进程已经占下的目标文件名。
+///
+/// 两个同名任务同时入队时 `unique_dest` 会给出同一个名字（文件都还没落盘），
+/// 于是它们写同一个 `.part`、最后互相覆盖。这里把「选名字」和「占名字」
+/// 合成一个原子动作，占位在任务结束时自动释放。
+fn claimed_destinations() -> &'static Mutex<HashSet<PathBuf>> {
+    static CLAIMED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+    CLAIMED.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// 一个已占下的目标文件名，离开作用域时释放。
+#[derive(Debug)]
+pub struct DestReservation {
+    path: PathBuf,
+}
+
+impl DestReservation {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for DestReservation {
+    fn drop(&mut self) {
+        let mut claimed = claimed_destinations()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        claimed.remove(&self.path);
+    }
+}
+
+/// 选出并占下一个目标文件名：跳过磁盘上已存在的文件，也跳过还没落盘、
+/// 但已经被别的任务占下的名字。
+pub fn reserve_dest(dir: &Path, stem: &str, extension: &str) -> DestReservation {
+    let sanitized = sanitize_filename(stem);
+    let extension = extension.trim_start_matches('.');
+    let mut claimed = claimed_destinations()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let mut candidate = dir.join(format!("{sanitized}.{extension}"));
+    let mut index = 2;
+    while candidate.exists() || claimed.contains(&candidate) {
+        candidate = dir.join(format!("{sanitized} ({index}).{extension}"));
+        index += 1;
+        if index > 999 {
+            break;
+        }
+    }
+    claimed.insert(candidate.clone());
+    DestReservation { path: candidate }
+}
+
 /// 归一化扩展名：容器为 mp4 但内容是音频时统一写成 m4a。
 pub fn normalize_extension(extension: &str) -> String {
     let extension = extension
@@ -296,6 +350,30 @@ mod tests {
         std::fs::write(&first, b"x").unwrap();
         let second = unique_dest(&dir, "song", "flac");
         assert_eq!(second.file_name().unwrap(), "song (2).flac");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_tasks_never_pick_the_same_destination() {
+        let dir = std::env::temp_dir().join(format!("voicefox-reserve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let first = reserve_dest(&dir, "song", "flac");
+        let second = reserve_dest(&dir, "song", "flac");
+        assert_ne!(
+            first.path(),
+            second.path(),
+            "两个任务不能选中同一个目标文件"
+        );
+        assert_eq!(first.path().file_name().unwrap(), "song.flac");
+        assert_eq!(second.path().file_name().unwrap(), "song (2).flac");
+
+        // 任务结束后名字要能再被用上，不能永久占着。
+        drop(first);
+        let third = reserve_dest(&dir, "song", "flac");
+        assert_eq!(third.path(), dir.join("song.flac"));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

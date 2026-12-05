@@ -23,8 +23,8 @@ use crate::download::engine::{
     ProgressSnapshot,
 };
 use crate::download::naming::{
-    AUDIO_EXTENSIONS, detect_extension, extension_from_url, normalize_extension, render_filename,
-    resolve_download_dir, sanitize_filename, unique_dest,
+    AUDIO_EXTENSIONS, DestReservation, detect_extension, extension_from_url, normalize_extension,
+    render_filename, reserve_dest, resolve_download_dir, sanitize_filename, unique_dest,
 };
 use crate::download::records::{DownloadRecord, DownloadRecords, DownloadStatus, relative_path};
 use crate::download::tags::{
@@ -500,10 +500,7 @@ impl DownloadManager {
                 .map(|meta| meta.len())
                 .unwrap_or_default()));
         }
-        let result = tokio::fs::copy(source, dest)
-            .await
-            .map_err(|error| format!("复制本地音频失败: {error}"));
-        Some(result)
+        Some(copy_local_file(source, dest).await)
     }
 
     /// 入队一首歌。重复入队会被合并（同一音源同一 id 只下载一次）。
@@ -613,7 +610,10 @@ impl DownloadManager {
         let quality = settings.quality();
         let stem = render_filename(&settings.filename_template, &song, quality);
         let guessed_extension = guess_extension(quality);
-        let dest = unique_dest(&settings.dir, &stem, guessed_extension);
+        // 入队就占下目标名：两首同名歌曲同时在队列里时，列表里显示的名字
+        // 也不会撞在一起（真正落盘前还会再占一次，见 prepare_and_download）。
+        let reservation = reserve_dest(&settings.dir, &stem, guessed_extension);
+        let dest = reservation.path().to_path_buf();
         let id = self.next_id.fetch_add(1, Ordering::SeqCst);
         let progress = DownloadProgress::new();
         let task = DownloadTask {
@@ -655,7 +655,16 @@ impl DownloadManager {
             let _permit = semaphore.acquire_owned().await;
             manager
                 .run_task(
-                    id, song, dedup_key, quality, stem, settings, sources, notify, trigger,
+                    id,
+                    song,
+                    dedup_key,
+                    quality,
+                    stem,
+                    settings,
+                    sources,
+                    notify,
+                    trigger,
+                    reservation,
                 )
                 .await;
         });
@@ -674,7 +683,11 @@ impl DownloadManager {
         sources: Arc<SourceManager>,
         notify: mpsc::UnboundedSender<AppAction>,
         trigger: DownloadTrigger,
+        reservation: DestReservation,
     ) {
+        // 入队时的占位只是为了显示名不撞车；真正的下载会在每一轮尝试里
+        // 重新占一次（扩展名可能变化），这里先释放。
+        drop(reservation);
         let result = self
             .prepare_and_download(id, &song, quality, &stem, &settings, &sources)
             .await;
@@ -791,7 +804,10 @@ impl DownloadManager {
 
             let extension_hint = extension_from_url(&url.url)
                 .unwrap_or_else(|| guess_extension(quality).to_string());
-            let dest = unique_dest(&settings.dir, stem, &extension_hint);
+            // 占下目标名：别的同名任务（哪怕是同一首歌的另一个来源）
+            // 不会选中同一个文件和同一个临时文件。
+            let reservation = reserve_dest(&settings.dir, stem, &extension_hint);
+            let dest = reservation.path().to_path_buf();
             self.update_state(id, DownloadState::Downloading, Some(dest.clone()));
             self.set_expected_size(id, url.size);
             // 下次重试用后面那个 JS 音源，避免反复拿到同一个失效链接。
@@ -835,6 +851,8 @@ impl DownloadManager {
                 // 音源注入的备用 CDN 与严格分片要求一并交给下载引擎。
                 candidate_urls: url.candidate_urls.clone(),
                 max_chunk_size: url.max_chunk_size,
+                // 临时名带任务号：同一目录下的并发任务不会写同一个 `.part`。
+                part_tag: id.to_string(),
             };
             match engine.download(&request, &progress).await {
                 Ok(bytes) => {
@@ -1068,6 +1086,27 @@ fn estimate_bitrate(size_bytes: u64, duration_secs: u64) -> Option<u32> {
 }
 
 /// 按文件头魔数校正扩展名，和 MusicBot-Go 的 `normalizeExtractedAudioPath` 等价。
+/// 复制本地音频：先写临时文件再改名，中途失败只留下临时文件（会被删掉），
+/// 不会在音乐目录里留半截成品冒充已经下好。
+async fn copy_local_file(source: &std::path::Path, dest: &std::path::Path) -> Result<u64, String> {
+    let bytes = tokio::fs::metadata(source)
+        .await
+        .map(|meta| meta.len())
+        .map_err(|error| format!("读取本地音频失败: {error}"))?;
+    let staging = crate::download::engine::staging_path_for(dest, "copy");
+    if let Err(error) = tokio::fs::copy(source, &staging).await {
+        let _ = tokio::fs::remove_file(&staging).await;
+        return Err(format!("复制本地音频失败: {error}"));
+    }
+    match tokio::fs::rename(&staging, dest).await {
+        Ok(()) => Ok(bytes),
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&staging).await;
+            Err(format!("复制本地音频失败: {error}"))
+        }
+    }
+}
+
 fn maybe_fix_extension(
     dest: &std::path::Path,
     stem: &str,
@@ -1619,6 +1658,40 @@ mod tests {
 
         assert_eq!(tasks[0].state, DownloadState::Done, "{:?}", tasks[0].error);
         assert_eq!(std::fs::read(&tasks[0].dest).unwrap(), audio);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_local_copy_lands_whole_and_leaves_no_temporary_file() {
+        let dir = temp_dir("copy-local");
+        let source = dir.join("cache.bin");
+        std::fs::write(&source, b"audio-bytes").unwrap();
+        let dest = dir.join("song.flac");
+
+        let bytes = copy_local_file(&source, &dest).await.unwrap();
+
+        assert_eq!(bytes, 11);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"audio-bytes");
+        let leftovers: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.contains(".part"))
+            .collect();
+        assert!(leftovers.is_empty(), "临时文件必须被清理: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_failed_local_copy_creates_no_destination() {
+        let dir = temp_dir("copy-local-fail");
+        let source = dir.join("cache.bin");
+        std::fs::write(&source, b"audio-bytes").unwrap();
+        // 目标目录不存在：复制一定失败，但成品名不能凭空出现。
+        let dest = dir.join("missing").join("song.flac");
+
+        assert!(copy_local_file(&source, &dest).await.is_err());
+        assert!(!dest.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

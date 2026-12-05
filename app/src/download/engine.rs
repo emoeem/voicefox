@@ -42,6 +42,9 @@ pub struct DownloadRequest {
     /// googlevideo（YouTube Music）这类 CDN 会拒绝 HEAD、plain GET 与超上限的
     /// Range，只能按不超过该值的有界 Range 分片抓取。
     pub max_chunk_size: u64,
+    /// 临时文件名后缀，用来区分同时写同一目录的不同任务。
+    /// 空字符串表示沿用旧行为（临时名只由目标名决定）。
+    pub part_tag: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,7 +308,7 @@ impl DownloadEngine {
                 .map_err(|error| DownloadError::Io(error.to_string()))?;
         }
 
-        let part_path = staging_path(&req.dest);
+        let part_path = staging_path_for(&req.dest, &req.part_tag);
         // 参考 MusicBot-Go 的候选地址机制：同一个资源可能有多个可用地址
         // （音源注入的备用 CDN，或网易云 CDN 的 m8/m801/m804/m704 常常 403，
         // 需要换成 m7/m701）。
@@ -966,11 +969,28 @@ pub fn rewrite_netease_host(url: &str) -> String {
 }
 
 fn staging_path(dest: &Path) -> PathBuf {
+    staging_path_for(dest, "")
+}
+
+pub(crate) fn staging_path_for(dest: &Path, tag: &str) -> PathBuf {
     let name = dest
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
         .unwrap_or_else(|| "download".to_string());
-    dest.with_file_name(format!(".{name}.part"))
+    let tag: String = tag
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if tag.is_empty() {
+        return dest.with_file_name(format!(".{name}.part"));
+    }
+    dest.with_file_name(format!(".{name}.{tag}.part"))
 }
 
 /// 指数退避 + 抖动，避免多个分片同时重试。
@@ -1073,6 +1093,21 @@ mod tests {
             staging_path(&dest),
             PathBuf::from("/music/voicefox/.周杰伦 - 晴天.mp3.part")
         );
+    }
+
+    #[test]
+    fn staging_file_carries_the_task_tag() {
+        let dest = PathBuf::from("/music/voicefox/周杰伦 - 晴天.mp3");
+        assert_eq!(
+            staging_path_for(&dest, "7"),
+            PathBuf::from("/music/voicefox/.周杰伦 - 晴天.mp3.7.part")
+        );
+        assert_eq!(
+            staging_path_for(&dest, "a/b"),
+            PathBuf::from("/music/voicefox/.周杰伦 - 晴天.mp3.a_b.part")
+        );
+        // 空标记沿用旧命名，兼容没有任务的调用方。
+        assert_eq!(staging_path_for(&dest, ""), staging_path(&dest));
     }
 
     #[test]
@@ -1185,6 +1220,7 @@ mod tests {
             md5: None,
             candidate_urls: Vec::new(),
             max_chunk_size: 0,
+            part_tag: String::new(),
         };
 
         let written = engine.download(&request, &progress).await.unwrap();
@@ -1216,6 +1252,7 @@ mod tests {
             md5: None,
             candidate_urls: Vec::new(),
             max_chunk_size: 0,
+            part_tag: String::new(),
         };
 
         let written = engine.download(&request, &progress).await.unwrap();
@@ -1257,6 +1294,7 @@ mod tests {
             md5: None,
             candidate_urls: Vec::new(),
             max_chunk_size: 0,
+            part_tag: String::new(),
         };
 
         let written = engine.download(&request, &progress).await.unwrap();
@@ -1287,6 +1325,7 @@ mod tests {
             md5: None,
             candidate_urls: Vec::new(),
             max_chunk_size: 0,
+            part_tag: String::new(),
         };
 
         let error = engine.download(&request, &progress).await.unwrap_err();
@@ -1318,6 +1357,7 @@ mod tests {
             md5: None,
             candidate_urls: Vec::new(),
             max_chunk_size: cap as u64,
+            part_tag: String::new(),
         };
 
         // 服务端拒绝 HEAD 与不带 Range 的 GET，只有严格有界分片能拿到内容。
@@ -1349,6 +1389,7 @@ mod tests {
             md5: None,
             candidate_urls: Vec::new(),
             max_chunk_size: 64 * 1024,
+            part_tag: String::new(),
         };
 
         let error = engine.download(&request, &progress).await.unwrap_err();
@@ -1381,6 +1422,7 @@ mod tests {
             md5: None,
             candidate_urls: Vec::new(),
             max_chunk_size: 1024 * 1024,
+            part_tag: String::new(),
         };
 
         let error = engine.download(&request, &progress).await.unwrap_err();
@@ -1414,6 +1456,7 @@ mod tests {
             md5: None,
             candidate_urls: vec![server.audio_url.clone()],
             max_chunk_size: 0,
+            part_tag: String::new(),
         };
 
         let written = engine.download(&request, &progress).await.unwrap();
@@ -1444,6 +1487,7 @@ mod tests {
             md5: None,
             candidate_urls: Vec::new(),
             max_chunk_size: 0,
+            part_tag: String::new(),
         };
 
         let error = engine.download(&request, &progress).await.unwrap_err();
