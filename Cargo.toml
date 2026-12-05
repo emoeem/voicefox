@@ -76,7 +76,7 @@ dashmap = "6"
 
 # Extra crypto
 hex = "0.4"
-cbc = { version = "0.1", features = ["alloc"] }
+cbc = { version = "0.2", features = ["alloc"] }
 
 # Parsing
 regex = "1"
