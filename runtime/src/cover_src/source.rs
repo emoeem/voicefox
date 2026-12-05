@@ -15,6 +15,14 @@ pub async fn sweep_temp_files() {
     cover_cache::sweep().await;
 }
 
+/// 单张封面的下载上限，与 `app/src/download/manager.rs` 的 `COVER_SIZE_LIMIT` 同一个数。
+const MAX_COVER_BYTES: usize = 8 * 1024 * 1024;
+
+/// 声明的长度是否已经超过封面上限（没有 Content-Length 时不管，交给流式计数）。
+fn exceeds_cover_limit(declared: Option<u64>) -> bool {
+    declared.is_some_and(|length| length > MAX_COVER_BYTES as u64)
+}
+
 /// 已就绪的封面
 #[derive(Debug, Clone)]
 pub struct CoverImage {
@@ -76,15 +84,30 @@ pub async fn download_and_cache(client: &reqwest::Client, url: &str) -> Result<C
     if let Some(referer) = cover_referer(&url) {
         request = request.header(REFERER, referer);
     }
-    let bytes = request
+    let mut response = request
         .send_with_retry(RETRY_ATTEMPTS)
         .await
         .map_err(|error| error.to_string())?
         .error_for_status()
-        .map_err(|error| error.to_string())?
-        .bytes()
-        .await
         .map_err(|error| error.to_string())?;
+    // 图片只要几十 KB，这里却原来是把 body 整段读进内存再交给 Lanczos3 解码：
+    // 一个坏的封面地址（或者干脆是别人给的 1 GB 链接）可以直接把进程撑爆。
+    // 下载模块的远程封面走 COVER_SIZE_LIMIT（8 MiB），这条路径一直没有上限。
+    if let Some(length) = response.content_length()
+        && exceeds_cover_limit(Some(length))
+    {
+        return Err(format!(
+            "封面太大: {length} 字节，上限 {MAX_COVER_BYTES} 字节"
+        ));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+        // 没有 Content-Length（chunked）时也得管住：边收边数。
+        if bytes.len() + chunk.len() > MAX_COVER_BYTES {
+            return Err(format!("封面超过 {MAX_COVER_BYTES} 字节上限"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
 
     // 解码校验留在重试之外：重试只针对发送阶段的瞬时网络错误，
     // 4xx/5xx 与损坏图片立刻失败（不再白白重试三次）。
@@ -191,6 +214,14 @@ fn cover_referer(url: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::{is_local_path, is_usable_remote_url, validate_remote_url};
+
+    #[test]
+    fn a_cover_longer_than_the_limit_is_refused() {
+        use super::{MAX_COVER_BYTES, exceeds_cover_limit};
+        assert!(exceeds_cover_limit(Some(MAX_COVER_BYTES as u64 + 1)));
+        assert!(!exceeds_cover_limit(Some(MAX_COVER_BYTES as u64)));
+        assert!(!exceeds_cover_limit(None), "chunked 响应没有声明长度");
+    }
 
     #[test]
     fn local_paths_are_told_apart_from_remote_urls() {
