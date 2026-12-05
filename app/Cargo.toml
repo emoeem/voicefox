@@ -55,7 +55,7 @@ rustix = { version = "1", default-features = false, features = ["std", "termios"
 zbus = { version = "6", default-features = false, features = ["tokio", "proxy", "service"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-souvlaki = { version = "0.8", default-features = false }
+souvlaki = { version = "0.9", default-features = false }
 libc = "0.2"
 objc2 = "0.6"
 block2 = "0.6"
@@ -104,4 +104,4 @@ windows-sys = { version = "0.101", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
-souvlaki = { version = "0.8", default-features = false }
+souvlaki = { version = "0.9", default-features = false }

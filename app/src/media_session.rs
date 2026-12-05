@@ -188,6 +188,9 @@ pub(crate) fn translate_event(event: souvlaki::MediaControlEvent) -> Option<Medi
         | MediaControlEvent::OpenUri(_)
         | MediaControlEvent::Raise
         | MediaControlEvent::Quit => None,
+        // souvlaki 0.9 起这个枚举是 #[non_exhaustive]：后端以后新增的事件
+        // 一律当不支持，别让它变成编译错误。
+        _ => None,
     }
 }
 
