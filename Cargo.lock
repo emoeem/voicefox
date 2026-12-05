@@ -4698,7 +4698,7 @@ dependencies = [
  "tracing-subscriber",
  "unicode-width",
  "voicefox-runtime",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "winrt-toast",
  "zbus",
 ]
