@@ -67,6 +67,12 @@ pub enum AppAction {
         songs: Arc<Vec<SongInfo>>,
         index: usize,
     },
+    /// 一首歌自然播完，接着放下一首。
+    ///
+    /// 不带歌曲快照：从 `Ended` 事件到这条动作被处理之间，队列可能已经被
+    /// 用户改过（删歌、拖动、换歌单），拿事件发生时的列表写回去会把改动
+    /// 整片盖掉。处理时才从当下队列取下一首。
+    AdvanceFromEnded,
     /// 队列中的 `replaced` 在开始播放前展开为分 P 后继续播放。
     /// `index` 处的歌接替 `replaced` 已登记的这次播放，不算新的点歌。
     PlayExpandedFromQueue {

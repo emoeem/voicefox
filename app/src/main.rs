@@ -2205,9 +2205,9 @@ fn run_app(
                     PlayerEvent::Ended { generation }
                         if generation == ctx.active_player_generation.load(Ordering::SeqCst) =>
                     {
-                        if let Some((songs, index)) = ctx.playlist.next_entry_arc() {
-                            let _ = action_tx.send(AppAction::PlayFromQueue { songs, index });
-                        }
+                        // 只发一个「放下一首」的信号：队列在处理这条动作时
+                        // 才取，避免用事件发生时的快照回写（B-16）。
+                        let _ = action_tx.send(AppAction::AdvanceFromEnded);
                     }
                     PlayerEvent::Error {
                         generation,
@@ -5496,6 +5496,22 @@ fn execute_action(
         }
         AppAction::PlayFromQueueAfterFailure { songs, index } => {
             begin_song_from_arc(songs, index, true, ctx, rt, action_tx);
+        }
+        AppAction::AdvanceFromEnded => {
+            // 索引在 next_entry_arc 里已经落好，这里不再回写列表：取到的
+            // 就是我们手上这份队列，回写只会把同一条路径变成一次无谓的
+            // 整表替换。
+            let Some((songs, index)) = ctx.playlist.next_entry_arc() else {
+                return;
+            };
+            let Some(song) = songs.get(index).cloned() else {
+                return;
+            };
+            if should_expand_bili_parts(&song) {
+                begin_song_from_list(songs.to_vec(), index, false, true, ctx, rt, action_tx);
+                return;
+            }
+            start_song_playback(song, true, None, true, ctx, rt, action_tx);
         }
         AppAction::RestorePlayback {
             songs,
