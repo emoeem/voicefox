@@ -2586,6 +2586,9 @@ fn run_app(
             && !duration.is_zero()
             && position < duration
             && position >= duration.saturating_sub(Duration::from_millis(fade_out_ms))
+            // A-B 循环由 mpv 自己回跳到 A 点，不经过会取消淡出的那几个入口，
+            // 淡出去只会把后面每一轮循环都留在 0 音量上。
+            && ctx.player.ab_loop().is_none()
             && faded_generation != active_generation
         {
             ctx.player.fade_out(Duration::from_millis(fade_out_ms));

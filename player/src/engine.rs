@@ -1046,6 +1046,10 @@ impl Player for MpvEngine {
             return;
         }
         *self.ab_loop.lock().unwrap_or_else(|e| e.into_inner()) = loop_points;
+        // 淡出线程独立跑到 0，而 A-B 循环是 mpv 自己回跳、不经过
+        // cancel_fade_internal 的入口；循环生效时把淡出取消掉，
+        // 否则后面每一轮循环都停在 0 音量上。
+        self.cancel_fade_internal();
     }
 
     fn equalizer_bands(&self) -> Vec<EqualizerBand> {
