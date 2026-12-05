@@ -85,6 +85,15 @@ impl ListFilter {
         self.active = false;
     }
 
+    /// 非输入模式下按 Esc：清掉还留着的过滤词。返回是否真的清掉了。
+    pub fn clear_if_any(&mut self) -> bool {
+        if self.active || self.query.is_empty() {
+            return false;
+        }
+        self.reset();
+        true
+    }
+
     /// 完全重置（清除 query 并退出输入模式）
     pub fn reset(&mut self) {
         self.query.clear();
@@ -97,7 +106,9 @@ impl ListFilter {
     /// 返回 `true` 表示按键已被消耗，页面不应再处理。
     ///
     /// # 按键映射
-    /// - `Esc` → 退出输入模式，保留 query 作为过滤条件
+    /// - `Esc` → 退出输入模式，保留 query 作为过滤条件（再按一次 Esc 才由页面
+    ///   调 `clear_if_any()` 清除）
+    /// - `Ctrl+u` → 清掉过滤词（一键清除）
     /// - `Enter` → 退出输入模式，保留 query
     /// - `Backspace` → 删除最后一个字符，同时重置选中到顶部
     /// - 普通字符 → 追加到 query，同时重置选中到顶部
@@ -109,6 +120,11 @@ impl ListFilter {
         match (key.modifiers, key.code) {
             (KeyModifiers::NONE, KeyCode::Esc) => {
                 self.active = false;
+                true
+            }
+            // 一键清除：Esc 只能退出输入态（保留条件），清词需要一个明确的键。
+            (KeyModifiers::CONTROL, KeyCode::Char('u')) => {
+                self.reset();
                 true
             }
             (KeyModifiers::NONE, KeyCode::Enter) => {

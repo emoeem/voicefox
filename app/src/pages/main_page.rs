@@ -404,20 +404,38 @@ impl MainPage {
                     }
                     return AppAction::None;
                 }
+                // 这四个动作都在「筛选后的视图」上走：`self.selected` 是队列里的
+                // 真实下标，而 first/last/翻页按视图算。用整队下标算的话，筛选
+                // 期间光标会跳到看不见的歌上，接着 Enter/d/f 操作的都是那首。
                 Action::ListSelectFirst => {
-                    self.selected = 0;
+                    let songs = ctx.playlist.borrow();
+                    if let Some(&first) = self.filtered_indices(&songs).first() {
+                        self.selected = first;
+                    }
                     return AppAction::None;
                 }
                 Action::ListSelectLast => {
-                    self.selected = len.saturating_sub(1);
+                    let songs = ctx.playlist.borrow();
+                    if let Some(&last) = self.filtered_indices(&songs).last() {
+                        self.selected = last;
+                    }
                     return AppAction::None;
                 }
                 Action::ListPageUp => {
-                    self.selected = self.selected.saturating_sub(ctx.page_step());
+                    let songs = ctx.playlist.borrow();
+                    let visible = self.filtered_indices(&songs);
+                    if let Some(position) = visible.iter().position(|&i| i == self.selected) {
+                        self.selected = visible[position.saturating_sub(ctx.page_step())];
+                    }
                     return AppAction::None;
                 }
                 Action::ListPageDown => {
-                    self.selected = (self.selected + ctx.page_step()).min(len.saturating_sub(1));
+                    let songs = ctx.playlist.borrow();
+                    let visible = self.filtered_indices(&songs);
+                    if let Some(position) = visible.iter().position(|&i| i == self.selected) {
+                        let target = (position + ctx.page_step()).min(visible.len() - 1);
+                        self.selected = visible[target];
+                    }
                     return AppAction::None;
                 }
                 Action::ListActivate => {
@@ -453,20 +471,36 @@ impl MainPage {
         match (key.modifiers, key.code) {
             // 裸 Up/Down 在主页被 main.rs 的音量快捷键拦截（见 KEYBINDINGS.md），
             // 这里不再重复处理；列表移动走 Action::ListSelectUp/Down 绑定。
+            // 同上面四个 Action：都在筛选后的视图里走，`self.selected` 仍是真实下标。
             (KeyModifiers::NONE, KeyCode::Home) | (KeyModifiers::NONE, KeyCode::Char('g')) => {
-                self.selected = 0;
+                let songs = ctx.playlist.borrow();
+                if let Some(&first) = self.filtered_indices(&songs).first() {
+                    self.selected = first;
+                }
             }
             (KeyModifiers::NONE, KeyCode::End)
             | (KeyModifiers::NONE, KeyCode::Char('G'))
             | (KeyModifiers::SHIFT, KeyCode::Char('G')) => {
-                self.selected = len.saturating_sub(1);
+                let songs = ctx.playlist.borrow();
+                if let Some(&last) = self.filtered_indices(&songs).last() {
+                    self.selected = last;
+                }
             }
             (KeyModifiers::CONTROL, KeyCode::Char('u')) | (KeyModifiers::NONE, KeyCode::PageUp) => {
-                self.selected = self.selected.saturating_sub(ctx.page_step());
+                let songs = ctx.playlist.borrow();
+                let visible = self.filtered_indices(&songs);
+                if let Some(position) = visible.iter().position(|&i| i == self.selected) {
+                    self.selected = visible[position.saturating_sub(ctx.page_step())];
+                }
             }
             (KeyModifiers::CONTROL, KeyCode::Char('d'))
             | (KeyModifiers::NONE, KeyCode::PageDown) => {
-                self.selected = (self.selected + ctx.page_step()).min(len.saturating_sub(1));
+                let songs = ctx.playlist.borrow();
+                let visible = self.filtered_indices(&songs);
+                if let Some(position) = visible.iter().position(|&i| i == self.selected) {
+                    let target = (position + ctx.page_step()).min(visible.len() - 1);
+                    self.selected = visible[target];
+                }
             }
             _ if super::is_song_activation_key(key) && self.selected < len => {
                 let (songs, _) = ctx.playlist.snapshot_arc();

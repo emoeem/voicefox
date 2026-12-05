@@ -146,7 +146,9 @@ impl DetailsPage {
     pub fn append_page(&mut self, albums: Vec<Album>, songs: Vec<SongInfo>, has_more: bool) {
         self.loading_more = false;
         self.songs_page += 1;
-        self.has_more = has_more;
+        // 空页就当没有下一页：接口谎报 has_more 时，翻页会一页接一页地空转，
+        // 每页还各占一次请求和一个全屏重绘。
+        self.has_more = has_more && !songs.is_empty();
         let mut seen: std::collections::HashSet<(String, _)> = self
             .songs
             .iter()

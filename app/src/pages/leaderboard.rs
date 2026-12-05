@@ -227,12 +227,12 @@ impl LeaderboardPage {
                     return AppAction::None;
                 }
                 Action::ListPageUp => {
-                    self.selected = self.selected.saturating_sub(10);
+                    self.selected = self.selected.saturating_sub(ctx.page_step());
                     return AppAction::None;
                 }
                 Action::ListPageDown => {
-                    self.selected =
-                        (self.selected + 10).min(self.current_list_len().saturating_sub(1));
+                    self.selected = (self.selected + ctx.page_step())
+                        .min(self.current_list_len().saturating_sub(1));
                     return AppAction::None;
                 }
                 Action::ListActivate => {

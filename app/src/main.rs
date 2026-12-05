@@ -2031,6 +2031,10 @@ fn run_app(
         if observed_active_tab != active_tab {
             let previous_tab = observed_active_tab;
             observed_active_tab = active_tab;
+            // 「再按一次 D 清空历史」的武装状态挂在这个页上，离开就作废。
+            if previous_tab == NavTab::History && active_tab != NavTab::History {
+                pages::history::disarm_clear_history();
+            }
             // 切页时上一页可能还停在拖拽会话里，先统一收尾。
             abort_all_drag_sessions(
                 &mut main_page,
@@ -2695,14 +2699,18 @@ fn run_app(
             })
         };
         if let Some((artist, next_page)) = spawn_more {
-            if let Some(page) = ctx
-                .details_page
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_mut()
-            {
-                page.mark_loading_more();
-            }
+            // 记下这次翻页属于哪一次打开：只有歌手名对得上不够，同名歌手、或
+            // 用户中途重新打开了同一个歌手，都会把旧结果接在新页面上。
+            let open_id = {
+                let mut guard = ctx.details_page.lock().unwrap_or_else(|e| e.into_inner());
+                match guard.as_mut() {
+                    Some(page) => {
+                        page.mark_loading_more();
+                        Some(page.open_id())
+                    }
+                    None => None,
+                }
+            };
             let manager = Arc::clone(&ctx.source_manager);
             let details = Arc::clone(&ctx.details_page);
             rt.spawn(async move {
@@ -2719,7 +2727,11 @@ fn run_app(
                 let Some(page) = guard.as_mut() else {
                     return;
                 };
-                // 用户可能已切换到其他歌手/专辑，追加前校验目标
+                // 用户可能已切换到其他歌手/专辑，追加前校验目标：先看是不是同一次
+                // 打开，再看歌手名（同名歌手之间也能区分开）。
+                if open_id.is_none_or(|open_id| page.open_id() != open_id) {
+                    return;
+                }
                 if page
                     .artist_target()
                     .map(|a| a.name != artist.name)
@@ -3610,6 +3622,11 @@ fn run_app(
                     );
                 }
                 NavTab::History => {
+                    if key.code == KeyCode::Esc && history_filter.clear_if_any() {
+                        history_state.reset_position();
+                        needs_render = true;
+                        continue;
+                    }
                     if history_filter.handle_input(&key) {
                         if !history_filter.is_active() {
                             history_state.reset_position();
@@ -3674,6 +3691,12 @@ fn run_app(
                     }
                 }
                 NavTab::LocalMusic => {
+                    // 0. 输入模式之外按 Esc：先把留着的过滤词清掉，再谈退出页面。
+                    if key.code == KeyCode::Esc && local_filter.clear_if_any() {
+                        local_state.reset_position();
+                        needs_render = true;
+                        continue;
+                    }
                     // 1. 过滤输入模式优先消耗按键
                     if local_filter.handle_input(&key) {
                         if !local_filter.is_active() {

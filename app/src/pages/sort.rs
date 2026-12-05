@@ -108,6 +108,11 @@ impl SortState {
 #[derive(Default)]
 pub struct SortedListCache {
     version: u64,
+    /// 同一份「版本」下还有第二个维度：数据来自哪个源。收藏页的本地收藏与
+    /// 网易云/QQ 镜像用的是两套互不相干的计数器（`storage.generation()` 与
+    /// `remote_cache::generation()`），启动初期都可能是 0，只比 version 会
+    /// 让两个源互相命中，切源后列表还是上一个源的。
+    key: u64,
     mode: Option<SortMode>,
     songs: Vec<SongInfo>,
 }
@@ -122,8 +127,21 @@ impl SortedListCache {
         target: SortTarget,
         source: impl FnOnce() -> Vec<SongInfo>,
     ) -> &[SongInfo] {
-        if self.version != version || self.mode != Some(mode) {
+        self.get_or_build_keyed(version, 0, mode, target, source)
+    }
+
+    /// 与 [`Self::get_or_build`] 相同，但缓存键多一个 `key` 维度（数据来源）。
+    pub fn get_or_build_keyed(
+        &mut self,
+        version: u64,
+        key: u64,
+        mode: SortMode,
+        target: SortTarget,
+        source: impl FnOnce() -> Vec<SongInfo>,
+    ) -> &[SongInfo] {
+        if self.version != version || self.key != key || self.mode != Some(mode) {
             self.version = version;
+            self.key = key;
             self.mode = Some(mode);
             self.songs = sorted_songs(source(), mode, target);
         }
@@ -230,7 +248,7 @@ mod tests {
     use lx_core::model::song::{EXTRA_FILE_MODIFIED_UNIX_NANOS, SongInfo};
     use lx_core::model::source::SourceId;
 
-    use super::{SortMode, SortTarget, sorted_indices, sorted_songs};
+    use super::{SortMode, SortTarget, SortedListCache, sorted_indices, sorted_songs};
 
     fn song(id: &str, name: &str, singer: &str, duration: u64) -> SongInfo {
         let mut song = SongInfo::new(
@@ -288,5 +306,23 @@ mod tests {
 
         assert_eq!(by_title[0].name, "Alpha");
         assert_eq!(by_duration[0].duration, Duration::from_secs(90));
+    }
+
+    #[test]
+    fn the_cache_rebuilds_when_only_the_source_changes() {
+        let mut cache = SortedListCache::default();
+        let wy = cache.get_or_build_keyed(0, 1, SortMode::Newest, SortTarget::Favorites, || {
+            vec![song("wy-1", "网易云", "A", 100)]
+        });
+        assert_eq!(wy.len(), 1);
+        assert_eq!(wy[0].id, "wy-1");
+        // 同一个 version、同一个 mode，只有来源变了：必须重新取数据。
+        let tx = cache.get_or_build_keyed(0, 2, SortMode::Newest, SortTarget::Favorites, || {
+            vec![song("tx-1", "QQ", "B", 100), song("tx-2", "QQ2", "B", 100)]
+        });
+        assert_eq!(tx.len(), 2);
+        let mut ids: Vec<&str> = tx.iter().map(|song| song.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["tx-1", "tx-2"]);
     }
 }

@@ -23,6 +23,16 @@ use crate::pages::sort::{SortState, SortTarget, SortedListCache};
 static CLEAR_HISTORY_ARMED: Mutex<Option<Instant>> = Mutex::new(None);
 const CLEAR_HISTORY_CONFIRM_WINDOW: Duration = Duration::from_secs(5);
 
+/// 离开历史页时解除武装。
+///
+/// 武装状态是进程级的：切到别的页再回来，5 秒窗口可能还没过，用户按一下 D 就
+/// 直接清空，而他以为这里还要再确认一次。
+pub fn disarm_clear_history() {
+    *CLEAR_HISTORY_ARMED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+}
+
 /// 历史视图的下标集合：无过滤时是 `0..len` 的连续区间（零分配），
 /// 只有过滤命中（低频路径）才分配命中的原始下标 Vec。
 enum HistoryIndices {

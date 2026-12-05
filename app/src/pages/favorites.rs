@@ -274,12 +274,12 @@ impl FavoritesPage {
                     return AppAction::None;
                 }
                 Action::ListPageUp => {
-                    self.selected = self.selected.saturating_sub(half_page);
+                    self.selected = self.selected.saturating_sub(ctx.page_step());
                     return AppAction::None;
                 }
                 Action::ListPageDown => {
                     self.selected =
-                        (self.selected + half_page).min(filtered.len().saturating_sub(1));
+                        (self.selected + ctx.page_step()).min(filtered.len().saturating_sub(1));
                     return AppAction::None;
                 }
                 Action::ListActivate => {
@@ -904,14 +904,17 @@ impl FavoritesPage {
             Some(SourceId::Wy) | Some(SourceId::Tx) => {
                 let source = self.current_source().unwrap_or(SourceId::Wy);
                 let version = crate::remote_cache::generation();
-                return cache.get_or_build(version, mode, SortTarget::Favorites, || {
+                // 镜像计数器和本地库计数器是两套，且都可能从 0 开始：键里必须
+                // 带上源的编号，否则切源后列表还是上一个源的。
+                let key = 1 + source as u64;
+                return cache.get_or_build_keyed(version, key, mode, SortTarget::Favorites, || {
                     crate::remote_cache::favorites_songs(source)
                 });
             }
             _ => {}
         }
         let version = ctx.storage.generation();
-        cache.get_or_build(version, mode, SortTarget::Favorites, || {
+        cache.get_or_build_keyed(version, 0, mode, SortTarget::Favorites, || {
             ctx.storage.load_favorites()
         })
     }

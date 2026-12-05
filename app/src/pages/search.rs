@@ -320,13 +320,13 @@ impl SearchPage {
                 }
                 Action::ListPageUp => {
                     if !self.results.is_empty() {
-                        self.selected = self.selected.saturating_sub(10);
+                        self.selected = self.selected.saturating_sub(self.page_step);
                     }
                 }
                 Action::ListPageDown => {
                     if !self.results.is_empty() {
-                        self.selected =
-                            (self.selected + 10).min(self.results.len().saturating_sub(1));
+                        self.selected = (self.selected + self.page_step)
+                            .min(self.results.len().saturating_sub(1));
                         if self.selected + 1 == self.results.len() && self.can_load_more() {
                             return AppAction::SearchMore {
                                 keyword: self.result_keyword.clone(),
@@ -780,12 +780,15 @@ impl SearchPage {
                 (None, Some(album)) => format!(" · 专辑:{}", album),
                 (None, None) => String::new(),
             };
+            // 有的音源（汽水、JS 插件）不给总条数，`total` 只有本页条数。这种
+            // 情况下打「12/12」会让人以为已经到底，改成一页都没满时只报已加载。
+            let count = if self.total > self.results.len() as u32 {
+                format!("{}/{}", self.results.len(), self.total)
+            } else {
+                format!("{}", self.results.len())
+            };
             format!(
-                "搜索结果 {}/{}{}{} · v 音源 · @ 歌手(再按删除) · # 专辑(再按删除)",
-                self.results.len(),
-                self.total,
-                loading_more,
-                filters
+                "搜索结果 {count}{loading_more}{filters} · v 音源 · @ 歌手(再按删除) · # 专辑(再按删除)"
             )
         };
         let result_block = Block::default().borders(PANEL_BORDERS).title(result_title);

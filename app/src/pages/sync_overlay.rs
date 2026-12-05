@@ -160,10 +160,45 @@ impl SyncOverlay {
         }));
     }
     pub fn retry(&mut self, storage: Arc<Storage>, rt: &tokio::runtime::Runtime) {
-        self.start_for(self.source, storage, rt);
+        // 推送失败后按 r 必须继续推送：`start_for` 会把整个状态重置成只读刷新，
+        // 用户以为在重试写回，其实只是又拉了一次预览；如果失败点在「新建远端
+        // 歌单」之后，重试还会留下一个空歌单。
+        let (phase, has_plan, targets_empty, local) = {
+            let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                s.phase,
+                s.push
+                    .as_ref()
+                    .and_then(|push| push.plan.as_ref())
+                    .is_some(),
+                s.push
+                    .as_ref()
+                    .map(|push| push.targets.is_empty())
+                    .unwrap_or(true),
+                s.push.as_ref().map(|push| push.local.clone()),
+            )
+        };
+        let Some(local) =
+            local.filter(|_| matches!(phase, SyncPhase::Failed | SyncPhase::Cancelled))
+        else {
+            self.start_for(self.source, storage, rt);
+            return;
+        };
+        if has_plan {
+            self.push_confirm(rt);
+        } else if !targets_empty {
+            self.push_plan_selected(rt);
+        } else {
+            self.start_push_for(SourceId::Wy, local, rt);
+        }
     }
     pub fn cancel(&mut self) {
         self.control.cancel();
+        // 只翻 phase 不主张任务的话，后台仍会走完写缓存，再把 phase 改成 Done
+        // （写回一个已经被丢弃的 state）：用户以为没同步，缓存其实变了。
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if matches!(
             s.phase,
