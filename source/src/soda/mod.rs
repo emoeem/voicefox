@@ -167,8 +167,11 @@ impl MusicSource for SodaSource {
             }
         }
         Ok(SearchResult {
+            // 汽水的搜索响应不给总条数，只有本页：`total` 只能报本页条数，界面
+            // 据此显示「已加载 n 首」；`has_more` 必须是「这页满没满」，写成
+            // 「有没有结果」的话空搜索之后永远翻得下去，每翻一页都是空页。
             total: items.len() as u32,
-            has_more: !items.is_empty(),
+            has_more: items.len() as u32 >= limit,
             items,
         })
     }
