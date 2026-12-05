@@ -108,6 +108,8 @@ pub fn clear() -> std::io::Result<()> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
+        // 代次必须前进：页面拿 generation 当缓存版本，不前进就还画着清空前的歌单。
+        s.generation.fetch_add(1, Ordering::Relaxed);
     }
     Ok(())
 }
@@ -349,6 +351,32 @@ mod tests {
         assert_eq!(all.len(), 2);
         assert_eq!(all[0].source, SourceId::Wy);
         assert_eq!(all[1].source, SourceId::Tx);
+    }
+
+    /// 清空缓存必须让代次前进，否则拿 generation 当版本号的页面不会刷新。
+    #[test]
+    fn clearing_the_cache_invalidates_the_generation() {
+        let _guard = lock_cache();
+        replace(
+            SourceId::Wy,
+            vec![collection(
+                SourceId::Wy,
+                SyncCollectionKind::Playlist,
+                "p1",
+                "待清理",
+                2,
+            )],
+        );
+        let before = generation();
+
+        clear().unwrap();
+
+        assert!(
+            generation() > before,
+            "清理之后代次没有前进: before={before} after={}",
+            generation()
+        );
+        assert!(all(SourceId::Wy).is_empty());
     }
 
     #[test]
