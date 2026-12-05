@@ -42,7 +42,7 @@ directories.workspace = true
 chrono.workspace = true
 dashmap.workspace = true
 ratatui-image.workspace = true
-qrcode = { version = "0.4", default-features = false }
+qrcode = { version = "0.15", default-features = false }
 md-5.workspace = true
 base64.workspace = true
 hex.workspace = true
