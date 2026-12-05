@@ -315,6 +315,8 @@ impl DownloadEngine {
         let candidates = candidate_download_urls(&req.url, &req.candidate_urls);
         let mut last_error = DownloadError::Other("没有可用的下载地址".to_string());
         for (index, url) in candidates.iter().enumerate() {
+            // 取消之后一个请求都不发：不探测、不分片、不写临时文件。
+            progress.check_cancelled()?;
             if index > 0 {
                 tracing::debug!(
                     "download retrying with candidate url: {} (for {})",
@@ -403,6 +405,10 @@ impl DownloadEngine {
                         error
                     );
                     let _ = tokio::fs::remove_file(dest).await;
+                    // 已经成功的分片字节还计在进度里，单连接会把它们再算一遍；
+                    // 回退前清零，否则界面上的进度会超过总量。
+                    progress.reset();
+                    progress.set_total(total.unwrap_or_default());
                 }
                 Err(error) => return Err(error),
             }
@@ -1189,7 +1195,9 @@ mod tests {
         assert_eq!(progress.snapshot().downloaded, 0);
     }
 
-    use crate::download::test_support::{RangeMode, fake_audio, spawn_test_server, temp_dir};
+    use crate::download::test_support::{
+        RangeMode, fake_audio, spawn_request_counter, spawn_test_server, temp_dir,
+    };
 
     #[tokio::test]
     async fn multipart_download_reassembles_exact_bytes() {
@@ -1260,6 +1268,12 @@ mod tests {
 
         assert_eq!(written as usize, body.len());
         assert_eq!(std::fs::read(&dest).unwrap(), body);
+        // 回退单连接前必须把分片计入的字节清零，否则界面上的进度会超过总量。
+        let snapshot = progress.snapshot();
+        assert!(
+            snapshot.downloaded == snapshot.total,
+            "进度不能超过总量: {snapshot:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1302,6 +1316,90 @@ mod tests {
 
         assert_eq!(written as usize, body.len());
         assert_eq!(std::fs::read(&dest).unwrap(), body);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 一部分分片成功、另一部分失败时，回退单连接不能把已计入的字节再算一遍。
+    #[tokio::test]
+    async fn a_failed_part_does_not_double_count_progress_on_fallback() {
+        let body = fake_audio(2 * 1024 * 1024);
+        // 两个分片各占一半；后半片返回 503，前半片正常写入并计入进度。
+        let fail_at = body.len() / 2;
+        let Some(server) = spawn_test_server(body.clone(), None, RangeMode::FailsAt(fail_at)).await
+        else {
+            return;
+        };
+        let url = server.audio_url;
+        let dir = temp_dir("failed-part");
+        let dest = dir.join("song.flac");
+        let engine = DownloadEngine::new(
+            "",
+            30,
+            DownloadOptions {
+                concurrency: 4,
+                multipart: true,
+                multipart_min_size: 1024,
+                max_retries: 1,
+                verify_size: true,
+            },
+        );
+        let progress = DownloadProgress::new();
+        let request = DownloadRequest {
+            url,
+            headers: Vec::new(),
+            dest: dest.clone(),
+            expected_size: Some(body.len() as u64),
+            size_is_advisory: false,
+            md5: None,
+            candidate_urls: Vec::new(),
+            max_chunk_size: 0,
+            part_tag: String::new(),
+        };
+
+        let written = engine.download(&request, &progress).await.unwrap();
+
+        assert_eq!(written as usize, body.len());
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        let snapshot = progress.snapshot();
+        assert!(
+            snapshot.downloaded <= snapshot.total,
+            "回退单连接前没有清零已计入的分片字节: {snapshot:?} (written={written})"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 取消之后连探测都不该发生：一个请求都不发。
+    #[tokio::test]
+    async fn a_cancelled_task_sends_no_request_to_the_source() {
+        let Some((url, counter)) = spawn_request_counter().await else {
+            return;
+        };
+        let dir = temp_dir("cancelled-early");
+        let dest = dir.join("song.flac");
+        let engine = DownloadEngine::new("", 30, DownloadOptions::default());
+        let progress = DownloadProgress::new();
+        progress.cancel();
+        let request = DownloadRequest {
+            url,
+            headers: Vec::new(),
+            dest: dest.clone(),
+            expected_size: Some(4096),
+            size_is_advisory: false,
+            md5: None,
+            candidate_urls: Vec::new(),
+            max_chunk_size: 0,
+            part_tag: String::new(),
+        };
+
+        let error = engine.download(&request, &progress).await.unwrap_err();
+
+        assert!(matches!(error, DownloadError::Cancelled));
+        assert_eq!(
+            counter.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "取消后不应再向音源发请求"
+        );
+        assert!(!dest.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

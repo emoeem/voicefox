@@ -787,6 +787,10 @@ impl DownloadManager {
         let mut last_error = None;
         let mut downloaded = None;
         for attempt in 0..DOWNLOAD_ATTEMPTS {
+            // 用户已经取消时不要再解析地址：解析会打音源接口，结果只能丢掉。
+            if progress.snapshot().cancelled {
+                return Err(TaskError::Cancelled);
+            }
             // 解析失败不必立刻放弃：下一轮从后面的 JS 音源继续试；
             // 如果上一轮已经拿到非音频响应，则禁止重复使用同一个内置回退地址。
             let Ok((resolved_song, url, js_index)) = resolve_download_url(
