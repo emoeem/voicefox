@@ -606,8 +606,8 @@ fn encode_wbi_query(params: &BTreeMap<&str, String>, keys: &WbiKeys) -> String {
         })
         .collect::<Vec<_>>()
         .join("&");
-    let digest = md5::Md5::digest(format!("{encoded}{mixin_key}").as_bytes());
-    format!("{encoded}&w_rid={digest:x}")
+    let digest = hex::encode(md5::Md5::digest(format!("{encoded}{mixin_key}").as_bytes()));
+    format!("{encoded}&w_rid={digest}")
 }
 
 fn unix_timestamp() -> u64 {

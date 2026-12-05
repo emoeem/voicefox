@@ -4,8 +4,7 @@
 //! 参考: lx-music src/renderer/utils/musicSdk/wy/
 
 use aes::Aes128;
-use aes::cipher::generic_array::GenericArray;
-use aes::cipher::{BlockEncrypt, KeyInit};
+use aes::cipher::{Array, BlockCipherEncrypt, KeyInit};
 
 /// eapi 加密
 /// key: "e82ckenh8dichen8" (ASCII bytes, 16 bytes)
@@ -18,7 +17,7 @@ pub fn eapi(url: &str, data: &serde_json::Value) -> String {
     // 而不是在每条网易云请求的加密热路径上留 panic 点。
     let text = serde_json::to_string(data).unwrap_or_default();
     let message = format!("nobody{}use{}md5forencrypt", url, text);
-    let digest = format!("{:x}", md5::Md5::digest(message.as_bytes()));
+    let digest = hex::encode(md5::Md5::digest(message.as_bytes()));
     let data_str = format!("{}-36cd479b6b5-{}-36cd479b6b5-{}", url, text, digest);
 
     // AES-128-ECB encrypt with key "e82ckenh8dichen8"
@@ -38,10 +37,15 @@ fn pkcs7_pad(data: &[u8], block_size: usize) -> Vec<u8> {
 
 /// AES-128-ECB encrypt (manual block-by-block)
 fn aes_ecb_encrypt(data: &[u8], key: &[u8; 16]) -> Vec<u8> {
-    let cipher = Aes128::new(GenericArray::from_slice(key));
+    let cipher = Aes128::new(&Array::from(*key));
     let mut result = Vec::with_capacity(data.len());
-    for chunk in data.chunks(16) {
-        let mut block = GenericArray::clone_from_slice(chunk);
+    let (blocks, rest) = data.as_chunks::<16>();
+    assert!(
+        rest.is_empty(),
+        "aes_ecb_encrypt: the input is PKCS7-padded to whole 16-byte blocks"
+    );
+    for chunk in blocks {
+        let mut block = Array::from(*chunk);
         cipher.encrypt_block(&mut block);
         result.extend_from_slice(&block);
     }

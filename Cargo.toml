@@ -48,10 +48,10 @@ ratatui-image = { version = "11", default-features = false, features = ["crosste
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
 # Crypto
-md-5 = "0.10"
-sha1 = "0.10"
-sha2 = "0.10"
-aes = "0.8"
+md-5 = "0.11"
+sha1 = "0.11"
+sha2 = "0.11"
+aes = "0.9"
 base64 = "0.23"
 rand = "0.8"
 urlencoding = "2"

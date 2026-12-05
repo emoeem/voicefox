@@ -118,8 +118,8 @@ fn migrate_legacy_sources_cache(legacy_dir: &Path, new_dir: &Path) {
 pub fn cached_source_path(url: &str) -> PathBuf {
     use md5::Digest;
 
-    let hash = md5::Md5::digest(url.as_bytes());
-    sources_cache_dir().join(format!("{:x}.js", hash))
+    let hash = hex::encode(md5::Md5::digest(url.as_bytes()));
+    sources_cache_dir().join(format!("{hash}.js"))
 }
 
 pub fn is_source_cached(url: &str) -> bool {
@@ -139,7 +139,7 @@ fn integrity_path(path: &Path) -> PathBuf {
 
 fn sha256_hex(code: &[u8]) -> String {
     use sha2::Digest;
-    format!("{:x}", sha2::Sha256::digest(code))
+    hex::encode(sha2::Sha256::digest(code))
 }
 
 fn write_integrity(path: &Path, code: &[u8]) -> Result<(), String> {

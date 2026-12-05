@@ -840,7 +840,7 @@ async fn verify_md5(path: &std::path::Path, expected: &str) -> Result<(), Downlo
         }
         hasher.update(&buf[..n]);
     }
-    let actual = format!("{:x}", hasher.finalize());
+    let actual = hex::encode(hasher.finalize());
     if actual == expected.to_ascii_lowercase() {
         Ok(())
     } else {

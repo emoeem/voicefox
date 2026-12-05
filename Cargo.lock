@@ -2127,7 +2127,7 @@ dependencies = [
 name = "lx-source"
 version = "0.9.1"
 dependencies = [
- "aes 0.8.4",
+ "aes 0.9.4",
  "anyhow",
  "async-trait",
  "base64 0.23.1",
@@ -2141,7 +2141,7 @@ dependencies = [
  "image",
  "lofty",
  "lx-core",
- "md-5 0.10.6",
+ "md-5 0.11.0",
  "musid-dli",
  "notify",
  "rand 0.8.8",
@@ -2149,8 +2149,8 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "sha1",
- "sha2",
+ "sha1 0.11.0",
+ "sha2 0.11.3",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -2393,8 +2393,8 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "sha1",
- "sha2",
+ "sha1 0.10.7",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -3852,6 +3852,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.1",
+ "digest 0.11.3",
+]
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3860,6 +3871,17 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.2.17",
  "digest 0.10.7",
+]
+
+[[package]]
+name = "sha2"
+version = "0.11.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.1",
+ "digest 0.11.3",
 ]
 
 [[package]]
@@ -4159,7 +4181,7 @@ dependencies = [
  "pest",
  "pest_derive",
  "phf 0.11.3",
- "sha2",
+ "sha2 0.10.9",
  "signal-hook",
  "siphasher",
  "terminfo",
@@ -4662,6 +4684,7 @@ dependencies = [
  "directories",
  "dirs",
  "find-msvc-tools",
+ "hex",
  "image",
  "libc",
  "lofty",
@@ -4669,7 +4692,7 @@ dependencies = [
  "lx-lyric",
  "lx-player",
  "lx-source",
- "md-5 0.10.6",
+ "md-5 0.11.0",
  "objc2",
  "objc2-app-kit",
  "objc2-core-foundation",
@@ -4745,7 +4768,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "sha2",
+ "sha2 0.11.3",
  "tokio",
  "toml",
  "tracing",
@@ -4910,7 +4933,7 @@ checksum = "692daff6d93d94e29e4114544ef6d5c942a7ed998b37abdc19b17136ea428eb7"
 dependencies = [
  "getrandom 0.3.4",
  "mac_address",
- "sha2",
+ "sha2 0.10.9",
  "thiserror 1.0.69",
  "uuid",
 ]

@@ -177,17 +177,14 @@ async fn fetch_url_v5(
         .cookie("dfid")
         .map(str::to_string)
         .unwrap_or_else(|| {
-            format!(
-                "{:x}",
-                md5::Md5::digest(
-                    std::time::SystemTime::now()
-                        .duration_since(UNIX_EPOCH)
-                        .map(|d| d.as_nanos())
-                        .unwrap_or_default()
-                        .to_string()
-                        .as_bytes()
-                )
-            )
+            hex::encode(md5::Md5::digest(
+                std::time::SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or_default()
+                    .to_string()
+                    .as_bytes(),
+            ))
             .to_uppercase()
         });
     let clienttime = std::time::SystemTime::now()
@@ -212,10 +209,9 @@ async fn fetch_url_v5(
         Quality::High320 => "320",
         Quality::Low128 => "128",
     };
-    let access_key = format!(
-        "{:x}",
-        md5::Md5::digest(format!("{hash}{LITE_KEY}{LITE_APP_ID}{mid}{user_id}").as_bytes())
-    );
+    let access_key = hex::encode(md5::Md5::digest(
+        format!("{hash}{LITE_KEY}{LITE_APP_ID}{mid}{user_id}").as_bytes(),
+    ));
 
     let params: Vec<(&str, String)> = vec![
         ("dfid", dfid.clone()),
@@ -253,10 +249,9 @@ async fn fetch_url_v5(
         .map(|(key, value)| format!("{key}={value}"))
         .collect::<Vec<_>>()
         .join("");
-    let signature = format!(
-        "{:x}",
-        md5::Md5::digest(format!("{LITE_SIGN}{joined}{LITE_SIGN}").as_bytes())
-    );
+    let signature = hex::encode(md5::Md5::digest(
+        format!("{LITE_SIGN}{joined}{LITE_SIGN}").as_bytes(),
+    ));
     let query = params
         .iter()
         .map(|(key, value)| {

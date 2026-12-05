@@ -9,7 +9,7 @@ pub fn zzc_sign(data: &str) -> String {
     use sha1::Digest;
 
     // 1. SHA1(data)
-    let hash = format!("{:x}", sha1::Sha1::digest(data.as_bytes()));
+    let hash = hex::encode(sha1::Sha1::digest(data.as_bytes()));
 
     // 2. 从 hash 特定位置取字符组成 part1
     let indexes1 = [23, 14, 6, 36, 16, 40, 7, 19];

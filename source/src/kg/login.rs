@@ -107,10 +107,9 @@ fn sign(params: &BTreeMap<String, String>) -> String {
         .map(|(key, value)| format!("{key}={value}"))
         .collect::<Vec<_>>()
         .join("");
-    format!(
-        "{:x}",
-        md5::Md5::digest(format!("{SIGN_KEY}{joined}{SIGN_KEY}").as_bytes())
-    )
+    hex::encode(md5::Md5::digest(
+        format!("{SIGN_KEY}{joined}{SIGN_KEY}").as_bytes(),
+    ))
 }
 
 /// 带设备信息的签名 GET（登录接口专用）。
@@ -299,10 +298,10 @@ mod tests {
         let signature = sign(&params);
         assert_eq!(signature.len(), 32);
         // 参数按 key 升序参与签名。
-        let expected = format!(
-            "{:x}",
-            md5::Md5::digest(format!("{SIGN_KEY}a=1b=2{SIGN_KEY}").as_bytes())
-        );
+        let expected: String = md5::Md5::digest(format!("{SIGN_KEY}a=1b=2{SIGN_KEY}").as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
         assert_eq!(signature, expected);
     }
 

@@ -7,7 +7,7 @@
 //!    IV（以及可选的子样本划分），按 AES-CTR 逐样本解密 `mdat`；
 //! 3. 解密后把 `stsd` 里的 `enca` 改回原始编码（`frma` 里记录的原格式）。
 
-use aes::cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray};
+use aes::cipher::{Array, BlockCipherEncrypt, KeyInit};
 use aes::{Aes128, Aes192, Aes256};
 use base64::Engine;
 
@@ -22,20 +22,20 @@ impl Cipher {
     fn new(key: &[u8]) -> Result<Self, String> {
         match key.len() {
             16 => Ok(Cipher::Aes128(Box::new(Aes128::new(
-                GenericArray::from_slice(key),
+                &Array::try_from(key).expect("key length was matched as 16"),
             )))),
             24 => Ok(Cipher::Aes192(Box::new(Aes192::new(
-                GenericArray::from_slice(key),
+                &Array::try_from(key).expect("key length was matched as 24"),
             )))),
             32 => Ok(Cipher::Aes256(Box::new(Aes256::new(
-                GenericArray::from_slice(key),
+                &Array::try_from(key).expect("key length was matched as 32"),
             )))),
             other => Err(format!("不支持的 AES 密钥长度: {other}")),
         }
     }
 
     fn encrypt_block(&self, block: &mut [u8; 16]) {
-        let mut array = GenericArray::clone_from_slice(block);
+        let mut array = Array::from(*block);
         match self {
             Cipher::Aes128(cipher) => cipher.encrypt_block(&mut array),
             Cipher::Aes192(cipher) => cipher.encrypt_block(&mut array),

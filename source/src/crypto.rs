@@ -5,7 +5,7 @@ pub fn md5(data: &str) -> String {
     use md5::Digest;
     let mut hasher = md5::Md5::new();
     hasher.update(data.as_bytes());
-    format!("{:x}", hasher.finalize())
+    hex::encode(hasher.finalize())
 }
 
 /// 标准 Base64 编码
