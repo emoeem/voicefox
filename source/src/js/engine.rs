@@ -350,10 +350,10 @@ impl JsEngine {
                 return Ok(resp["result"].clone());
             }
             // 别人的响应先收着，等它的调用方来取；直接丢会让那个调用方干等到超时。
-            if let Some(id) = resp.get("id").and_then(|v| v.as_u64()) {
-                if let Ok(mut slots) = self.orphan_responses.lock() {
-                    slots.insert(id, resp.clone());
-                }
+            if let Some(id) = resp.get("id").and_then(|v| v.as_u64())
+                && let Ok(mut slots) = self.orphan_responses.lock()
+            {
+                slots.insert(id, resp.clone());
             }
         }
     }

@@ -340,7 +340,7 @@ mod candidate_tests {
 
     #[test]
     fn the_candidate_whose_length_matches_wins_over_the_first_one() {
-        let candidates = vec![
+        let candidates = [
             json!({"id": "1", "accesskey": "k1", "duration": 180000, "score": 100}),
             json!({"id": "2", "accesskey": "k2", "duration": 260000, "score": 10}),
         ];
@@ -362,7 +362,7 @@ mod candidate_tests {
 
     #[test]
     fn candidates_without_a_length_rank_by_score() {
-        let candidates = vec![
+        let candidates = [
             json!({"id": "1", "score": 5}),
             json!({"id": "2", "score": 9}),
         ];
