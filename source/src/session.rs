@@ -291,10 +291,26 @@ fn migrate_legacy_file(legacy_path: &Path, new_path: &Path) -> Option<SourceSess
 }
 
 fn load_file(path: &Path) -> SourceSession {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|value| serde_json::from_str(&value).ok())
-        .unwrap_or_default()
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return SourceSession::default();
+    };
+    match serde_json::from_str(&text) {
+        Ok(session) => session,
+        Err(error) => {
+            // 解析不了就把坏文件挪到一边，而不是当成「没有会话」继续跑：默认值
+            // 会在下一次保存时把原文件覆盖掉，用户只会看到自己莫名退出登录。
+            let backup = path.with_extension("json.corrupt");
+            let moved = std::fs::rename(path, &backup).is_ok();
+            tracing::warn!(
+                path = %path.display(),
+                backup = %backup.display(),
+                moved,
+                %error,
+                "会话文件解析失败，已按未登录处理"
+            );
+            SourceSession::default()
+        }
+    }
 }
 
 fn save_file(path: &Path, session: &SourceSession) -> Result<(), String> {
@@ -392,6 +408,23 @@ mod tests {
             "voicefox-session-{tag}-{}-{counter}.json",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn a_corrupt_session_file_is_moved_aside_instead_of_overwritten() {
+        let path = temp_path("corrupt");
+        std::fs::write(&path, b"{not json").expect("写坏文件");
+        let session = load_file(&path);
+        assert!(session.cookies.is_empty(), "坏文件应按未登录处理");
+        assert!(!path.exists(), "坏文件应被挪走");
+        let backup = path.with_extension("json.corrupt");
+        assert!(backup.exists(), "应留下 .corrupt 备份");
+        assert_eq!(
+            std::fs::read(&backup).expect("读备份"),
+            b"{not json",
+            "备份内容应原样保留，便于手工恢复"
+        );
+        let _ = std::fs::remove_file(backup);
     }
 
     #[test]
