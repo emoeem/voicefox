@@ -84,7 +84,7 @@ regex = "1"
 # Local music
 lofty = "0.22"
 walkdir = "2"
-notify = "8.2"
+notify = "9.0"
 # Pure-Rust CUE sheet reader/writer (MIT/Apache-2.0).
 cue-rw = "0.2.1"
 
