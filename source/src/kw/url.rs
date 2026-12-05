@@ -102,7 +102,9 @@ async fn fetch_cover_url(client: &reqwest::Client, song_id: &str) -> Option<Stri
 
     let text = resp.text().await.ok()?;
     if session::is_illegal_session(&text) {
-        session::invalidate();
+        // 封面是附带请求：它被判定会话非法时不能顺手作废会话，否则移动端直链
+        // 明明能取到，也会因为这次封面失败而重新握手。作废交给真正阻塞播放的路径。
+        tracing::debug!("酷我封面接口判定会话非法，忽略（不作废会话）");
         return None;
     }
     let json: Value = serde_json::from_str(&text).ok()?;
@@ -207,9 +209,9 @@ async fn fetch_web_url(client: &reqwest::Client, song_id: &str) -> Result<String
 
     let code = json["code"].as_i64().unwrap_or(-1);
     if code != 200 {
-        if session::is_illegal_session(&text) {
-            session::invalidate();
-        }
+        // 同一轮里移动端直链还在并发跑：这里判定的「会话非法」可能是这条接口
+        // 自己的脾气，不能立刻作废共享会话。把判断交给 get_song_url，等主路径
+        // 也失败后再作废。
         // 常见：code=-1 付费内容；其它码多为版权/地区限制。
         tracing::debug!(
             "酷我网页接口不可用: code={code} msg={}",
@@ -236,7 +238,7 @@ pub async fn get_song_url(song: &SongInfo, quality: Quality) -> Result<SongUrl, 
         fetch_web_url(&client, song_id)
     );
 
-    let web_url = web.ok();
+    let web_url = web.as_ref().ok().cloned();
     let (play_url, achieved) = match mobile {
         Ok(found) => found,
         Err(error) => match web_url.clone() {
@@ -245,7 +247,12 @@ pub async fn get_song_url(song: &SongInfo, quality: Quality) -> Result<SongUrl, 
                 // 网页接口不声明档位，按 mp3 处理。
                 (url, Quality::High320)
             }
-            None => return Err(error),
+            None => {
+                // 两条直达路径都没成，会话确实可疑：这时候作废才有意义，下次
+                // 取址会重新握手。
+                session::invalidate();
+                return Err(error);
+            }
         },
     };
 
