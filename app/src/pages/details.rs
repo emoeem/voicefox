@@ -13,6 +13,12 @@ use ratatui::widgets::{Block, Borders, Paragraph, Widget};
 
 use crate::context::AppContext;
 
+/// 详情页打开序号发号器：进程内单调递增，复用旧页面不会撞号。
+fn next_open_id() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DetailsFocus {
     Albums,
@@ -26,6 +32,8 @@ pub enum DetailsTarget {
 }
 
 pub struct DetailsPage {
+    /// 单调递增的打开序号：异步加载回来时要靠它确认「这一页还是当时那一页」。
+    open_id: u64,
     target: DetailsTarget,
     albums: Vec<Album>,
     songs: Vec<SongInfo>,
@@ -47,6 +55,7 @@ pub struct DetailsPage {
 impl DetailsPage {
     pub fn artist(artist: Artist) -> Self {
         Self {
+            open_id: next_open_id(),
             target: DetailsTarget::Artist(artist),
             albums: Vec::new(),
             songs: Vec::new(),
@@ -65,6 +74,7 @@ impl DetailsPage {
 
     pub fn album(album: Album) -> Self {
         Self {
+            open_id: next_open_id(),
             target: DetailsTarget::Album(album),
             albums: Vec::new(),
             songs: Vec::new(),
@@ -79,6 +89,11 @@ impl DetailsPage {
             has_more: false,
             loading_more: false,
         }
+    }
+
+    /// 这一页的打开序号；异步任务回填前拿它和自己启动时记下的值比对。
+    pub fn open_id(&self) -> u64 {
+        self.open_id
     }
 
     /// 歌手目标（仅歌手详情页返回 Some），供分页加载任务使用。
@@ -709,6 +724,26 @@ fn truncate(value: &str, width: u16) -> String {
 mod tests {
     use super::{DetailsPage, DetailsTarget};
     use lx_core::model::playlist::{Album, Artist};
+
+    /// 每次打开都要拿到新号：异步加载回来靠它判断自己那份结果还该不该填。
+    #[test]
+    fn every_opened_page_gets_its_own_id() {
+        let song_page = DetailsPage::artist(Artist {
+            id: String::new(),
+            name: "歌手".to_string(),
+            source: lx_core::model::source::SourceId::Kw,
+            cover_url: None,
+        });
+        let album_page = DetailsPage::album(Album {
+            id: "9".to_string(),
+            name: "专辑".to_string(),
+            source: lx_core::model::source::SourceId::Kw,
+            cover_url: None,
+            artist: "歌手".to_string(),
+        });
+        assert_ne!(song_page.open_id(), album_page.open_id());
+        assert!(album_page.open_id() > song_page.open_id());
+    }
 
     #[test]
     fn artist_starts_with_album_focus_and_album_starts_with_song_focus() {

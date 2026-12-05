@@ -5883,8 +5883,9 @@ fn execute_action(
                 source: song.source,
                 cover_url: song.cover_url.clone(),
             };
-            *ctx.details_page.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some(pages::details::DetailsPage::artist(artist.clone()));
+            let page = pages::details::DetailsPage::artist(artist.clone());
+            let open_id = page.open_id();
+            *ctx.details_page.lock().unwrap_or_else(|e| e.into_inner()) = Some(page);
             let manager = Arc::clone(&ctx.source_manager);
             let details = Arc::clone(&ctx.details_page);
             rt.spawn(async move {
@@ -5898,6 +5899,10 @@ fn execute_action(
                 let Some(page) = guard.as_mut() else {
                     return;
                 };
+                // 这中间用户可能已经开了别的歌手/专辑，结果只能填回自己那一页。
+                if page.open_id() != open_id {
+                    return;
+                }
                 match (albums, songs) {
                     (Ok(Ok(albums)), Ok(songs)) => {
                         page.set_artist_page(albums, songs.items, songs.has_more);
@@ -5912,8 +5917,9 @@ fn execute_action(
             });
         }
         AppAction::ShowAlbumDetails(album) => {
-            *ctx.details_page.lock().unwrap_or_else(|e| e.into_inner()) =
-                Some(pages::details::DetailsPage::album(*album.clone()));
+            let page = pages::details::DetailsPage::album(*album.clone());
+            let open_id = page.open_id();
+            *ctx.details_page.lock().unwrap_or_else(|e| e.into_inner()) = Some(page);
             let manager = Arc::clone(&ctx.source_manager);
             let details = Arc::clone(&ctx.details_page);
             rt.spawn(async move {
@@ -5926,6 +5932,9 @@ fn execute_action(
                 let Some(page) = guard.as_mut() else {
                     return;
                 };
+                if page.open_id() != open_id {
+                    return;
+                }
                 match result {
                     Ok(Ok(result)) => page.update_album(Ok(result.items)),
                     Ok(Err(error)) => page.update_album(Err(error.to_string())),
