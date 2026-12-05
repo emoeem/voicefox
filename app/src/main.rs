@@ -4132,16 +4132,38 @@ fn run_app(
                 needs_render = true;
                 continue;
             }
-            if let Some(page) = ctx
+            if ctx
                 .details_page
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .as_mut()
+                .is_some()
             {
                 // 详情页渲染在整屏上（见 draw_app），命中必须用同一矩形。
-                let action = page.handle_mouse(mouse, ui_areas.screen, &ctx, activate);
-                if let AppAction::GoBack = action {
-                    *ctx.details_page.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                // 先把动作取出来再放开锁：双击返回的 PlaySong/ShowAlbumDetails
+                // 要交给 execute_action，而它可能替换详情页（自己再锁一次）。
+                let action = {
+                    let mut guard = ctx.details_page.lock().unwrap_or_else(|e| e.into_inner());
+                    guard
+                        .as_mut()
+                        .map(|page| page.handle_mouse(mouse, ui_areas.screen, &ctx, activate))
+                        .unwrap_or(AppAction::None)
+                };
+                match action {
+                    AppAction::None => {}
+                    AppAction::GoBack => {
+                        *ctx.details_page.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    }
+                    // 这一页的鼠标动作以前只认 GoBack，双击播放/进入专辑
+                    // 都被这里静默丢掉了。
+                    action => execute_action(
+                        action,
+                        &ctx,
+                        rt,
+                        &action_tx,
+                        &search_page,
+                        &settings_page,
+                        &search_seq,
+                    ),
                 }
                 needs_render = true;
                 continue;
