@@ -139,7 +139,11 @@ pub async fn search(keyword: &str, page: u32, limit: u32) -> Result<SearchResult
         return Err(SearchError::Api(format!("kg search error: {}", err_msg)));
     }
 
-    let total = json["data"]["total"].as_u64().unwrap_or(0) as u32;
+    // `as u32` 会回绕（total 是 u64），先夹到 u32 上限。
+    let total = json["data"]["total"]
+        .as_u64()
+        .unwrap_or(0)
+        .min(u32::MAX as u64) as u32;
 
     let lists = match &json["data"]["lists"] {
         Value::Array(arr) => arr,
@@ -171,7 +175,8 @@ pub async fn search(keyword: &str, page: u32, limit: u32) -> Result<SearchResult
     }
 
     // 判断是否还有更多结果
-    let has_more = (page * limit) < total;
+    // 乘法会溢出：page 来自界面，limit 来自配置，两者都没有上界保证。
+    let has_more = page.saturating_mul(limit) < total;
 
     Ok(SearchResult {
         items,

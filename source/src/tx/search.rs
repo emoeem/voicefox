@@ -94,7 +94,8 @@ pub async fn search(keyword: &str, page: u32, limit: u32) -> Result<SearchResult
         d => d,
     };
 
-    let total = data["totalnum"].as_u64().unwrap_or(0) as u32;
+    // `as u32` 会回绕（totalnum 是 u64），先夹到 u32 上限。
+    let total = data["totalnum"].as_u64().unwrap_or(0).min(u32::MAX as u64) as u32;
     let item_song = match &data["list"] {
         Value::Array(items) => items,
         _ => {
@@ -114,7 +115,8 @@ pub async fn search(keyword: &str, page: u32, limit: u32) -> Result<SearchResult
         }
     }
 
-    let has_more = (page * limit) < total;
+    // 乘法会溢出：page 来自界面，limit 来自配置，两者都没有上界保证。
+    let has_more = page.saturating_mul(limit) < total;
 
     Ok(SearchResult {
         items,
