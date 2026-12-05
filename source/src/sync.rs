@@ -206,11 +206,28 @@ impl SyncProvider for WySyncProvider {
         kind: SyncCollectionKind,
         id: &str,
     ) -> Result<SyncCollection, SyncError> {
-        self.list_collections(kind)
-            .await?
+        // 只拉这一个歌单的详情。默认实现会走 list_collections，
+        // 也就是把用户全部歌单连同每一条的详情再拉一遍（会触发网易云频控），
+        // 而且单个歌单详情失败会被折叠成「未找到」，真实原因丢掉。
+        if !self.source.is_logged_in() {
+            return Err(SyncError::NotLoggedIn(self.source_name().into()));
+        }
+        let playlists = wy::playlist::get_all_user_playlists()
+            .await
+            .map_err(map_error)?;
+        let playlist = playlists
             .into_iter()
-            .find(|c| c.id == id)
-            .ok_or_else(|| SyncError::CollectionNotFound(id.into()))
+            .find(|playlist| playlist.id == id)
+            .ok_or_else(|| SyncError::CollectionNotFound(id.into()))?;
+        // 红心歌单不能用普通歌单的身份返回，否则缓存里会同时出现两种 kind。
+        let is_favorites = wy::playlist::is_favorites(&playlist);
+        if is_favorites != (kind == SyncCollectionKind::Favorites) {
+            return Err(SyncError::CollectionNotFound(id.into()));
+        }
+        let songs = wy::playlist::get_detail(&playlist.id, 0)
+            .await
+            .map_err(map_error)?;
+        Ok(collection_from(kind, playlist, songs))
     }
 
     async fn create_collection(
@@ -414,11 +431,29 @@ impl SyncProvider for TxSyncProvider {
         kind: SyncCollectionKind,
         id: &str,
     ) -> Result<SyncCollection, SyncError> {
-        self.list_collections(kind)
-            .await?
+        // 默认实现会把全部歌单与它们的详情重拉一遍再挑一个；
+        // 这里只取元数据列表加目标歌单的详情，失败原因也能原样回报。
+        if !self.source.is_logged_in() {
+            return Err(SyncError::NotLoggedIn(self.source_name().into()));
+        }
+        if kind == SyncCollectionKind::Favorites {
+            let (playlist, songs) = tx::playlist::get_favorites().await.map_err(map_error)?;
+            if playlist.id != id {
+                return Err(SyncError::CollectionNotFound(id.into()));
+            }
+            return Ok(collection_from(kind, playlist, songs));
+        }
+        let playlists = tx::playlist::get_all_user_playlists()
+            .await
+            .map_err(map_error)?;
+        let playlist = playlists
             .into_iter()
-            .find(|c| c.id == id)
-            .ok_or_else(|| SyncError::CollectionNotFound(id.into()))
+            .find(|playlist| playlist.id == id)
+            .ok_or_else(|| SyncError::CollectionNotFound(id.into()))?;
+        let songs = tx::playlist::get_detail(&playlist.id)
+            .await
+            .map_err(map_error)?;
+        Ok(collection_from(kind, playlist, songs))
     }
 
     async fn create_collection(
