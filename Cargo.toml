@@ -39,7 +39,7 @@ image = { version = "0.25", default-features = false, features = [
     "qoi",
 ] }
 palette = "0.7"
-ratatui-image = { version = "11", default-features = false, features = ["crossterm"] }
+ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }
 
 # HTTP
 # 与 musid-dli 同口径（default-features=false + rustls-tls）：native-tls 的
