@@ -94,9 +94,21 @@ async fn materialize(
         .ok_or_else(|| FetchError::Other("汽水加密音频缺少 playAuth".to_string()))?;
     let decrypted = crypto::decrypt_audio(&encrypted, &auth)
         .map_err(|error| FetchError::Other(format!("汽水解密失败: {error}")))?;
-    tokio::fs::write(&path, &decrypted)
+    // 先写临时文件再改名：直接 write 会先截断再写，并发播同一首时另一个调用
+    // 看到 is_file() 为真，读到的是半截音频，而且这个半截文件会一直留在缓存里
+    // （直到 7 天后 prune），重试也命中它。
+    let temp = dir.join(format!(
+        "{track_id}.{}.part-{}",
+        extension_for(stream),
+        std::process::id()
+    ));
+    tokio::fs::write(&temp, &decrypted)
         .await
         .map_err(|error| FetchError::Other(format!("写入汽水缓存失败: {error}")))?;
+    if let Err(error) = tokio::fs::rename(&temp, &path).await {
+        let _ = tokio::fs::remove_file(&temp).await;
+        return Err(FetchError::Other(format!("写入汽水缓存失败: {error}")));
+    }
     prune_cache(&dir);
     Ok(path)
 }
