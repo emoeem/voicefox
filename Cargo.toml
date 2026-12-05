@@ -42,10 +42,13 @@ palette = "0.7"
 ratatui-image = { version = "12", default-features = false, features = ["crossterm"] }
 
 # HTTP
-# 与 musid-dli 同口径（default-features=false + rustls-tls）：native-tls 的
-# openssl-sys 把构建机的 OpenSSL SONAME 烧进二进制（libssl.so.4 ↔ .so.3 跨
-# 环境即拒载），rustls 纯 Rust 无系统 TLS 依赖，构建产物随处可跑。
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+# 不要 native-tls：openssl-sys 把构建机的 OpenSSL SONAME 烧进二进制
+# （libssl.so.4 ↔ .so.3 跨环境即拒载），rustls 是纯 Rust，构建产物随处可跑。
+# reqwest 0.13 把 feature 拆细了：0.12 的 rustls-tls 改名为 rustls（信任根
+# 走 rustls-platform-verifier，即操作系统证书库，不再是编译进去的 webpki
+# roots），json / query / form / http2 也不再随 default 一起给，必须点名。
+# musid-dli 仍用 0.12，两套 reqwest 并存是预期结果。
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "form", "rustls", "http2"] }
 
 # Crypto
 md-5 = "0.11"
