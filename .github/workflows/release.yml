@@ -11,6 +11,11 @@ env:
   # 升级时同时改这两行：https://github.com/Uyanide/mpv-winbuild-audio/releases
   LIBMPV_TAG: v0.42.0-1
   LIBMPV_SHA256: 1da3d28d5b4c68fdb9ad7ef5c70f151e1e78da07d3fdea50394d7cb38b30c475
+  # Windows 的构建用这个 rustc，不跟随 windows-2022 runner 的默认版本。
+  # 1.100.1 产的 windows-gnu 二进制在这里加载期就挂（0xC0000142），
+  # 导入表多出 api-ms-win-core-winrt-l1-1-0.dll / rpcrt4.dll 等；
+  # 同一份源码用 1.99.1 构建、静态 CRT 都不行、1.99.1 可以。
+  WINDOWS_RUST: "1.99.1"
 
 permissions:
   contents: read
@@ -75,6 +80,10 @@ jobs:
           echo "RUSTFLAGS=-Lnative=$(brew --prefix mpv)/lib" >> "$GITHUB_ENV"
 
       # ── Windows ──
+      - name: Pin the Windows rustc
+        if: matrix.target == 'x86_64-pc-windows-gnu'
+        run: rustup toolchain install ${{ env.WINDOWS_RUST }} --profile minimal --target x86_64-pc-windows-gnu
+
       - name: Install MinGW toolchain
         if: matrix.target == 'x86_64-pc-windows-gnu'
         uses: msys2/setup-msys2@v2
@@ -171,7 +180,7 @@ jobs:
       - name: Build Windows
         if: matrix.target == 'x86_64-pc-windows-gnu'
         run: >
-          cargo build
+          cargo +${{ env.WINDOWS_RUST }} build
           --locked
           --release
           --package voicefox-app
