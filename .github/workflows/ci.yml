@@ -327,6 +327,25 @@ jobs:
           --target x86_64-pc-windows-gnu
           --features lx-player/build_libmpv
 
+      - name: Probe rustc version
+        shell: pwsh
+        run: |
+          # 只读诊断：同一份源码（b9e44c7，与已发布且能跑的 v0.9.1 相同），
+          # 换回 1.99.1 再构建一次。若它能起来，说明问题在新 rustc 的
+          # windows-gnu 代码生成，而不是依赖或源码。
+          rustup toolchain install 1.99.1 --profile minimal --target x86_64-pc-windows-gnu
+
+          $env:CARGO_TARGET_DIR = "target-199"
+          cargo +1.99.1 build --locked --release --package voicefox-app --target x86_64-pc-windows-gnu --features lx-player/build_libmpv 2>&1 | Select-Object -Last 2
+
+          New-Item -ItemType Directory -Force -Path run199 | Out-Null
+          Copy-Item target-199\x86_64-pc-windows-gnu\release\voicefox.exe run199\voicefox.exe
+          Copy-Item "$env:GITHUB_WORKSPACE\mpv-source\64\libmpv-2.dll" run199\libmpv-2.dll
+          Push-Location run199
+          & .\voicefox.exe --check-libmpv
+          Write-Host "== rustc 1.99.1 build exit=$LASTEXITCODE (0x$('{0:X8}' -f $LASTEXITCODE))"
+          Pop-Location
+
       - name: Validate and package binary
         shell: pwsh
         run: |
