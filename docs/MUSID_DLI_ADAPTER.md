@@ -14,7 +14,10 @@
 > 44933775046 六 job 全绿。→ **依赖跟进 0.2.1 修复轮 + Transport 注入
 > 接通**（2026-12-05；§16：workspace 根 `[patch.crates-io]` 把 musid-dli
 > 顶替到上游 `97c94da`，§4/§11.7 的注入缺口关闭，全部 musid provider 建在
-> voicefox 的网络预算上并跟随运行中的代理/超时修改）。
+> voicefox 的网络预算上并跟随运行中的代理/超时修改）。→ **依赖迁移与 rev 抬到
+> `7f9af1f`**（2026-12-05/12-07；§17：RustCrypto 0.11、reqwest 0.13、lofty
+> 0.26 三件套迁移，外加 notify 9.0 带来的 rust-version 1.91 与
+> `--features download` 门修复）。
 >
 > V0 落地物：
 > - 映射代码 `source/src/adapter_musid.rs`，由 `source/src/lib.rs` 在
@@ -24,7 +27,7 @@
 >   optional + `default-features = false`，feature `musid-dli-adapter` 与
 >   歌词变体 `musid-dli-adapter-lyrics`（取舍与验收口径见 §8）。
 >   （V0 当时的记录；现状：pin 是 `=0.2.1`，由 workspace 根
->   `[patch.crates-io]` 顶替到上游 `97c94da`，见 §16.1。）
+>   `[patch.crates-io]` 顶替到上游 `7f9af1f`，见 §16.1 与 §17。）
 >
 > 映射规模：盘点映射对 45 对（40 对双向映射 + 5 对单侧缺口登记，缺口
 > 逐条见 §3）；namespace 通道 11 条（§1）。
@@ -1980,7 +1983,8 @@ true（musid PlaylistProvider 两面真实实现）；playlists/album/link_parse
   次版本），外加属性账本 `verify/`（24 行）。上游 `main` 的 CI 13 个 job
   全绿（run 47499319297，含 MSRV 1.89.0 与 macOS/Windows 构建）。
 - voicefox 侧：workspace 根 `Cargo.toml` 增 `[patch.crates-io] musid-dli =
-  { git = "https://github.com/emoeem/musid-dli", rev = "97c94da" }`；
+  { git = "https://github.com/emoeem/musid-dli", rev = "97c94da" }`（rev 后来
+  两次前移到 `7f9af1f`，见 §17.2）；
   `source/Cargo.toml` 的 `version = "=0.2.1"` 精确 pin **不动**（上游该提交
   的版本号仍是 0.2.1，patch 的版本必须与依赖要求一致）。`Cargo.lock` 的
   `musid-dli` 条目从 registry 源改为
@@ -2165,3 +2169,56 @@ CI 覆盖缺口（未改 `ci.yml`，登记在此）：`musid-stack` job 对 9 �
 | r10 | 酷狗装配用静态缺省句柄（不跟网络变化） | `kugou_assemble_branch_builds_the_real_provider` |
 | r11 | 网易云装配退回通用句柄（丢客户端级 UA） | `netease_assemble_branch_builds_the_real_provider` |
 | r12 | 网易云配置去掉 UA | `the_netease_handle_carries_the_client_level_ua` |
+
+## 17. 依赖迁移与 rev 抬到 7f9af1f（2026-12-05 起，12-07 补齐门）
+
+§16 之后上游 `main` 又前进了 29 个提交（`97c94da` → `7f9af1f`），内容是
+三件依赖迁移加两条 CI 修复；voicefox 跟着抬 rev。adapter 的公开面
+（`adapter_musid` 用到的模型类型与 provider 句柄构造）没有变，所以这一节
+只记依赖与 pin，不重记映射账本。
+
+### 17.1 上游三个迁移
+
+- **RustCrypto 0.11 线**：`aes` 0.8 → 0.9、`md-5` 0.10 → 0.11、`sha1` 0.10
+  → 0.11、`sha2` 0.10 → 0.11、`base64` 0.22 → 0.23。摘要输出不再实现
+  `LowerHex`，上游新增私有 `digest_hex`（只为不引入 `hex` 依赖的 feature
+  服务）；voicefox 侧的适配层只拿到 `String`，无感知。
+- **reqwest 0.13**：上游自己的 HTTP 客户端进 0.13，原先 `souvlaki` 之外的
+  第二套 `reqwest 0.12` 消失。voicefox 的 `[patch]` 抬 rev 后，全树只剩
+  一套 reqwest（0.13.5）；`Cargo.toml:50` 的注释从「两套并存是预期结果」
+  改成了这个事实。`base64` 仍有两份（0.23 自己 + 0.22.1 由 `souvlaki 0.9.3`
+  拉），那是上游没跟，不是本仓库能消掉的。
+- **lofty 0.26**：`ItemKey::Lyrics` 拆成 `Lyrics` / `UnsyncLyrics`（ID3v2
+  的 USLT 帧只接后者），`supports_tag_type()` 换成 `tag_support() ->
+  TagSupport`。voicefox 自己是 `lofty 0.25` → `0.26`（`Cargo.toml:88`），
+  调用点 `app/src/download/tags.rs` 与 `source/src/local/metadata.rs` 在
+  0.26 上全部兼容，未改一行。
+
+### 17.2 rev 为什么抬了两次
+
+- `207e67b`（12-05 那轮的收尾）：上面三个迁移。
+- `1004988` + `7f9af1f`（12-07）：同一轮依赖更新把 `notify` 从 8.2 带到
+  9.0，而 notify 9.0.0 / notify-types 2.3.1 声明 `rust-version 1.91`，高于
+  musid 原来的 1.89，MSRV job 直接红；同时 lofty 0.26 的歌词键改造让
+  `src/tag_write.rs` 引用 `crate::local::lyric_key_for`，而 `local` 不是
+  `download` 的蕴含项，`--no-default-features --features download` 编不过。
+  两处都在上游修好（rust-version 抬到 1.91 并把歌词键挪到
+  `src/lyric_key.rs`，门与 `tag_write` 一致），CI run 47804167041 十三个
+  job 全绿，voicefox 才把 rev 定在 `7f9af1f`。
+
+这两个提交不改任何公开项、API 形状或 wire 类型（一个是 Cargo.toml 里的
+数字与一个 CI job，一个把 `pub(crate)` 的常量与函数挪了位置并改了调用
+点），所以对 voicefox 而言就是一次 pin 抬版。
+
+### 17.3 验证
+
+- musid 侧：`cargo test --locked --all-features` 878 + 1 + 2 + 4 通过，
+  `--no-default-features` 130 通过，`cargo clippy --locked --all-targets
+  --all-features -D warnings` 干净，30 个非默认 feature 逐个单独
+  `cargo check` 全过。
+- voicefox 侧：`cargo fmt --all -- --check` 干净，`cargo clippy
+  --workspace --all-targets -- -D warnings` 干净，`cargo test --workspace`
+  959 通过 0 失败，`cargo test -p lx-source --features musid-dli-adapter`
+  304 通过 2 忽略。
+- CI：voicefox run 47804982568（head `9082c7c`）六 job 全绿，含
+  `musid dual-stack (adapter features)` 5m19s 与三平台构建。
