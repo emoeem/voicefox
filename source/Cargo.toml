@@ -38,12 +38,12 @@ tracing.workspace = true
 
 # musid-dli 适配层（V0）：纯模型映射 + fixture 测试，不接业务路径。
 # 仅 feature `musid-dli-adapter` 启用时进入依赖图；默认构建（V4 起）带 joox/qianqian 适配边。
-# `=0.2.1` 精确 pin：V0 映射断言对模型 serde wire 形状敏感，禁 semver 漂移。
-# 0.2.1 之后的修复轮只在上游 git 上（未发布），由 workspace 根 Cargo.toml 的
-# `[patch.crates-io]` 把这一个版本顶替到上游 7f9af1f；上游发布 0.2.2 后删
-# patch 段并把 pin 改过去（docs/MUSID_DLI_ADAPTER.md §16.1、§17.2）。
+# `=0.2.2` 精确 pin：V0 映射断言对模型 serde wire 形状敏感，禁 semver 漂移。
+# 0.2.2（2026-12-07 发布到 crates.io）带着 0.2.1 之后的全部修复，所以 pin 直接
+# 指向 registry，workspace 根的 `[patch.crates-io]` 已删除
+#（docs/MUSID_DLI_ADAPTER.md §16.1、§17、§18）。
 # `default-features = false`：模型层不需要 lofty/walkdir/cue-rw/tempfile。
-musid-dli = { version = "=0.2.1", optional = true, default-features = false }
+musid-dli = { version = "=0.2.2", optional = true, default-features = false }
 
 [features]
 # V4-s1（docs/MUSID_DLI_ADAPTER.md §14.1）：joox legacy 实现已删，适配面是

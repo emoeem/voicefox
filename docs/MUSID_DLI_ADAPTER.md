@@ -17,7 +17,9 @@
 > voicefox 的网络预算上并跟随运行中的代理/超时修改）。→ **依赖迁移与 rev 抬到
 > `7f9af1f`**（2026-12-05/12-07；§17：RustCrypto 0.11、reqwest 0.13、lofty
 > 0.26 三件套迁移，外加 notify 9.0 带来的 rust-version 1.91 与
-> `--features download` 门修复）。
+> `--features download` 门修复）。→ **musid-dli 0.2.2 发布到 crates.io，git 顶替
+> 退场**（2026-12-07；§18：`[patch.crates-io]` 删除，`lx-source` 的 pin 从
+> `=0.2.1` 变成 `=0.2.2`，依赖回到 registry 管理）。
 >
 > V0 落地物：
 > - 映射代码 `source/src/adapter_musid.rs`，由 `source/src/lib.rs` 在
@@ -26,8 +28,8 @@
 > - 依赖方案 `source/Cargo.toml`：crates.io `musid-dli = "=0.2.0"`
 >   optional + `default-features = false`，feature `musid-dli-adapter` 与
 >   歌词变体 `musid-dli-adapter-lyrics`（取舍与验收口径见 §8）。
->   （V0 当时的记录；现状：pin 是 `=0.2.1`，由 workspace 根
->   `[patch.crates-io]` 顶替到上游 `7f9af1f`，见 §16.1 与 §17。）
+>   （V0 当时的记录；现状：pin 是 `=0.2.2`，直接来自 crates.io，workspace
+>   根的 `[patch.crates-io]` 已删除，见 §16.1、§17 与 §18。）
 >
 > 映射规模：盘点映射对 45 对（40 对双向映射 + 5 对单侧缺口登记，缺口
 > 逐条见 §3）；namespace 通道 11 条（§1）。
@@ -2222,3 +2224,56 @@ CI 覆盖缺口（未改 `ci.yml`，登记在此）：`musid-stack` job 对 9 �
   304 通过 2 忽略。
 - CI：voicefox run 47804982568（head `9082c7c`）六 job 全绿，含
   `musid dual-stack (adapter features)` 5m19s 与三平台构建。
+
+## 18. musid-dli 0.2.2 发布到 crates.io，git 顶替退场（2026-12-07）
+
+§16 与 §17 里 `[patch.crates-io]` 存在的唯一理由是「修复只在上游 git、registry
+上还是未修的 0.2.1」。0.2.2 发出去之后这个前提没了，pin 回到正常的版本号，
+依赖重新由 crates.io 管。
+
+### 18.1 上游发版
+
+- `Cargo.toml` 版本 0.2.1 → **0.2.2**，`CHANGELOG.md` 的 `Unreleased` 段落改标题
+  为 `0.2.2 (2026-12-07)` 并加一句这次发布包含什么。包元数据本来就是齐的
+  （`description`/`license`/`repository`/`readme`/`keywords`/`categories` 都在，
+  `[package.metadata.docs.rs] all-features = true`），没有需要补的字段。
+- 发布前跑 `cargo publish --dry-run --locked --registry crates-io`：打包 254
+  个文件、3.8 MiB（压缩后 1.0 MiB），并且从打包出来的 tarball 重新编译一遍。
+  这一步才证明 `exclude = [".github", ".100x", "verify"]` 和 manifest 都对。
+- 真发：`cargo publish --locked --registry crates-io`，crates.io 上
+  `newest_version` 从 0.2.1 变成 **0.2.2**，`crate_size` 1,069,607 字节，
+  `rust_version` 1.91，`license` MIT，`yanked: false`。
+- 补 tag `v0.2.2`（annotated，指向 `96168e2`）并推送，与已有的 `v0.2.0` /
+  `v0.2.1` 同一形式。
+- 新增 `.github/workflows/release.yml`：`v*` tag 触发，先校验 tag 与
+  `Cargo.toml` 的版本一致（读 tomllib，不用 `cargo metadata`，避免 workspace
+  成员顺序问题），再重放 dry-run 那一步，最后 `cargo publish`。凭据走仓库
+  secret `CRATES_IO_TOKEN`（已配），缺失时该步骤报具名错误而不是发半成品。
+  `workflow_dispatch` 只跑到 dry-run，用来空跑这条链路。
+
+### 18.2 voicefox 侧的三处改动
+
+- workspace 根 `Cargo.toml`：删掉整个 `[patch.crates-io]` 段（原来 rev 是
+  `7f9af1f`），换成一段说明为什么不再需要它。
+- `source/Cargo.toml`：`musid-dli` 的 pin 从 `"=0.2.1"` 改成 `"=0.2.2"`，
+  `optional = true` 与 `default-features = false` 不变。精确 pin 保留的原因没变
+  （V0 映射断言对模型 serde wire 形状敏感，禁 semver 漂移）。
+- `Cargo.lock`：`musid-dli` 条目从
+  `git+https://github.com/emoeem/musid-dli?rev=7f9af1f#7f9af1f4` 变成
+  `registry+https://github.com/rust-lang/crates.io-index` +
+  `checksum 2bc9e9f581d1ed00add0ed5ca9ac440b5047f8ab52ad790ec55c5b358de6604e`。
+  `cargo update -p musid-dli` 只动了这一条，其余 540 多个包不变。
+
+### 18.3 验证
+
+- voicefox：`cargo fmt --all -- --check` 干净，`cargo clippy --workspace
+  --all-targets -- -D warnings` 干净，`cargo test --workspace` **959 通过 0
+  失败**，`cargo test -p lx-source --features musid-dli-adapter` **304 通过
+  2 忽略**。与 git 顶替时的数字一致，说明 registry 的 0.2.2 与 `7f9af1f`
+  行为相同。
+- musid：发版提交 `d5401b0` 与 workflow 提交 `afea940` / `96168e2` 的 CI
+  十三 job 全绿（run 47810801137、47812183368）。
+- 已知小事：tag 触发的 Release run 47812431129 因为当时 secret 还没配而红在
+  Publish 一步（dry-run 与版本校验都过了）；secret 配好后这条链路不再需要
+ 手工干预，但那个 run 本身留着红，不回滚重跑（0.2.2 已由本机发布成功，
+  重跑会撞 "already uploaded"）。

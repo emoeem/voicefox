@@ -99,17 +99,13 @@ libmpv2 = { version = "7.0.1", default-features = false }
 # Lyrics
 # lrc = "0.2"  # future: use lrc crate if compatible
 
-# musid-dli：0.2.1 之后的修复轮（两轮评审的 20 条缺陷 + 3 条可优化项）、
-# 2026-12-05 的依赖迁移（RustCrypto 0.11、reqwest 0.13、lofty 0.26）以及
-# 同日的 rust-version 1.91 与 lyric_key 门修复（notify 9.0 抬了 MSRV，
-# `--features download` 单独编译也修好了）都在上游 main
-#（emoeem/musid-dli@7f9af1f），但还没有发到 crates.io。在上游发布 0.2.2
-# 之前，用这一个提交顶替 registry 的 0.2.1：
-# `lx-source` 的 `version = "=0.2.1"` 精确 pin 不变（上游该提交的版本号仍是
-# 0.2.1，patch 的版本必须与依赖要求一致）。发布后删掉本段，并把
-# `source/Cargo.toml` 的 pin 改成 `=0.2.2`（docs/MUSID_DLI_ADAPTER.md §16）。
-[patch.crates-io]
-musid-dli = { git = "https://github.com/emoeem/musid-dli", rev = "7f9af1f" }
+# musid-dli：0.2.2 已在 crates.io（2026-12-07 发布），所以这里不再需要
+# `[patch.crates-io]`。原先那段 git 顶替是因为修复只在上游 main
+#（emoeem/musid-dli@7f9af1f）而 registry 上仍是 0.2.1；0.2.2 把那些修复
+#（两轮评审的 20 条缺陷 + 3 条可优化项、RustCrypto 0.11 / reqwest 0.13 /
+# lofty 0.26 / notify 9.0 的迁移、rust-version 1.91、lyric_key 门）一并
+# 带到 registry，`lx-source` 的 pin 随之成为 `=0.2.2`
+#（docs/MUSID_DLI_ADAPTER.md §16.1、§17、§18）。
 
 # 体积基线（2026-12-05）：cargo 默认 debug = 2 会为每个编译单元写完整 DWARF，
 # 本 workspace 有 2 个 bin + 1 个 cdylib + 26 个 test 目标，各自静态链接一遍
