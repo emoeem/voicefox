@@ -61,6 +61,12 @@ pub enum Action {
     GlobalSleepTimer,
     /// 开关频谱可视化（覆盖内容区的柱状频谱）
     GlobalVisualizer,
+    /// 复制当前歌曲名到剪贴板（Alt+C）
+    GlobalCopySongName,
+    /// 复制当前歌手名到剪贴板（Alt+S）
+    GlobalCopyArtist,
+    /// 复制当前专辑名到剪贴板（Alt+A）
+    GlobalCopyAlbum,
 
     // --- 通用列表动作（多个页面共用） ---
     /// 选择上一项
@@ -190,6 +196,9 @@ impl Action {
             Action::GlobalResetLayout => "恢复当前页面默认面板布局",
             Action::GlobalSleepTimer => "睡眠定时器（到点自动暂停）",
             Action::GlobalVisualizer => "频谱可视化开关",
+            Action::GlobalCopySongName => "复制当前歌曲名",
+            Action::GlobalCopyArtist => "复制当前歌手名",
+            Action::GlobalCopyAlbum => "复制当前专辑名",
             Action::ListSelectUp => "选择上一项",
             Action::ListSelectDown => "选择下一项",
             Action::ListSelectFirst => "跳到第一项",
@@ -238,7 +247,7 @@ impl Action {
     }
 
     /// 动作的规范展示顺序，帮助浮层按此排序。
-    pub const ALL: [Action; 63] = [
+    pub const ALL: [Action; 66] = [
         Action::GlobalQuit,
         Action::GlobalPlayPause,
         Action::GlobalNextTrack,
@@ -258,6 +267,9 @@ impl Action {
         Action::GlobalResetLayout,
         Action::GlobalSleepTimer,
         Action::GlobalVisualizer,
+        Action::GlobalCopySongName,
+        Action::GlobalCopyArtist,
+        Action::GlobalCopyAlbum,
         Action::ListSelectUp,
         Action::ListSelectDown,
         Action::ListSelectFirst,
@@ -487,6 +499,10 @@ fn default_global_bindings() -> HashMap<Action, String> {
     m.insert(Action::GlobalSleepTimer, "t".to_string());
     // 频谱可视化：w = wave（波形/频谱），小写 w 尚未被占用。
     m.insert(Action::GlobalVisualizer, "w".to_string());
+    // 复制元数据：Alt 组合键不与现有 Ctrl/单键绑定冲突。
+    m.insert(Action::GlobalCopySongName, "Alt+c".to_string());
+    m.insert(Action::GlobalCopyArtist, "Alt+s".to_string());
+    m.insert(Action::GlobalCopyAlbum, "Alt+a".to_string());
     m
 }
 

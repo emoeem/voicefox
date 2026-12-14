@@ -1230,6 +1230,19 @@ fn dispatch_menu_action(
     }
 }
 
+fn copy_text_to_clipboard(ctx: &AppContext, label: &str, text: &str) {
+    if text.trim().is_empty() {
+        ctx.notify(Notification::info(format!("没有可复制的{label}")));
+        return;
+    }
+    match arboard::Clipboard::new()
+        .and_then(|mut clipboard| clipboard.set_text(text.to_string()))
+    {
+        Ok(()) => ctx.notify(Notification::success(format!("已复制{label}"))),
+        Err(error) => ctx.notify(Notification::error(format!("复制失败：{error}"))),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn execute_song_menu_action(
     action: SongMenuAction,
@@ -1373,6 +1386,18 @@ fn execute_song_menu_action(
                 Ok(false) => ctx.notify(Notification::info("歌曲已经不在这个歌单中")),
                 Err(error) => ctx.notify(Notification::error(error)),
             }
+            AppAction::None
+        }
+        SongMenuAction::CopySongName => {
+            copy_text_to_clipboard(ctx, "歌曲名", &menu.song().name);
+            AppAction::None
+        }
+        SongMenuAction::CopyArtist => {
+            copy_text_to_clipboard(ctx, "歌手名", &menu.song().singer);
+            AppAction::None
+        }
+        SongMenuAction::CopyAlbum => {
+            copy_text_to_clipboard(ctx, "专辑名", &menu.song().album_name);
             AppAction::None
         }
         SongMenuAction::ViewArtist(artist_name) => match menu.songs().get(menu.index()) {
@@ -3389,6 +3414,47 @@ fn run_app(
                                     "{message}，但保存失败: {error}"
                                 ))),
                             }
+                        }
+                        needs_render = true;
+                        continue;
+                    }
+                    Action::GlobalCopySongName if !text_input_active => {
+                        let song = ctx
+                            .current_song
+                            .read()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone();
+                        match song {
+                            Some(song) => copy_text_to_clipboard(&ctx, "歌曲名", &song.name),
+                            None => ctx.notify(Notification::info("当前没有歌曲")),
+                        }
+                        needs_render = true;
+                        continue;
+                    }
+                    Action::GlobalCopyArtist if !text_input_active => {
+                        let song = ctx
+                            .current_song
+                            .read()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone();
+                        match song {
+                            Some(song) => copy_text_to_clipboard(&ctx, "歌手名", &song.singer),
+                            None => ctx.notify(Notification::info("当前没有歌曲")),
+                        }
+                        needs_render = true;
+                        continue;
+                    }
+                    Action::GlobalCopyAlbum if !text_input_active => {
+                        let song = ctx
+                            .current_song
+                            .read()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone();
+                        match song {
+                            Some(song) => {
+                                copy_text_to_clipboard(&ctx, "专辑名", &song.album_name)
+                            }
+                            None => ctx.notify(Notification::info("当前没有歌曲")),
                         }
                         needs_render = true;
                         continue;

@@ -41,6 +41,9 @@ pub enum SongMenuAction {
     RemoveFromCustomPlaylist(String),
     ViewArtist(String),
     ViewAlbum,
+    CopySongName,
+    CopyArtist,
+    CopyAlbum,
 }
 
 /// 表头右键菜单的动作。
@@ -372,6 +375,17 @@ impl SongContextMenu {
                 "收藏歌曲".to_string()
             },
             SongMenuAction::ToggleFavorite,
+        ));
+        root_items.push(MenuItem::new(
+            "复制信息...".to_string(),
+            submenu(
+                " 复制信息 ",
+                vec![
+                    MenuItem::new("复制歌曲名".to_string(), SongMenuAction::CopySongName),
+                    MenuItem::new("复制歌手名".to_string(), SongMenuAction::CopyArtist),
+                    MenuItem::new("复制专辑名".to_string(), SongMenuAction::CopyAlbum),
+                ],
+            ),
         ));
         let song = &songs[index];
         let artists = song
