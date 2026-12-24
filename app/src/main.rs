@@ -1482,6 +1482,41 @@ fn execute_song_menu_action(
     );
 }
 
+/// 歌手详情页左列选中了尚未缓存的在线专辑时，按需拉取该专辑曲目。
+/// 请求带页面打开序号与代次校验，避免旧响应覆盖后来选中的专辑。
+fn sync_details_album_songs(ctx: &AppContext, rt: &tokio::runtime::Runtime) {
+    let (open_id, request_id, album) = {
+        let mut guard = ctx.details_page.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(page) = guard.as_mut() else {
+            return;
+        };
+        let Some(album) = page.wants_album_songs() else {
+            return;
+        };
+        let open_id = page.open_id();
+        let request_id = page.mark_album_loading();
+        (open_id, request_id, album)
+    };
+    let manager = Arc::clone(&ctx.source_manager);
+    let details = Arc::clone(&ctx.details_page);
+    rt.spawn(async move {
+        let result = tokio::time::timeout(
+            Duration::from_secs(15),
+            manager.album_songs(&album, 0, 200),
+        )
+        .await;
+        let songs = match result {
+            Ok(Ok(result)) => Ok(result.items),
+            Ok(Err(error)) => Err(error.to_string()),
+            Err(_) => Err("加载专辑曲目超时".to_string()),
+        };
+        let mut guard = details.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(page) = guard.as_mut() {
+            page.update_artist_album_songs(open_id, request_id, &album, songs);
+        }
+    });
+}
+
 fn main() -> anyhow::Result<()> {
     // 通知 helper 与主程序共用二进制，必须先于 CLI 解析分流。
     #[cfg(target_os = "macos")]
@@ -3181,6 +3216,7 @@ fn run_app(
                         &search_seq,
                     ),
                 }
+                sync_details_album_songs(&ctx, rt);
                 needs_render = true;
                 continue;
             }
@@ -4351,6 +4387,7 @@ fn run_app(
                         &search_seq,
                     ),
                 }
+                sync_details_album_songs(&ctx, rt);
                 needs_render = true;
                 continue;
             }
