@@ -366,6 +366,11 @@ impl DetailsPage {
         let outer = Block::default()
             .borders(Borders::ALL)
             .border_style(Style::new().fg(crate::theme::border(ctx)))
+            .style(
+                Style::new()
+                    .bg(crate::theme::base(ctx))
+                    .fg(crate::theme::text(ctx)),
+            )
             .title(title);
         let inner = Self::content_area(area);
         outer.render(area, buf);
@@ -585,6 +590,11 @@ impl DetailsPage {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Style::new().fg(crate::theme::border(ctx)))
+            .style(
+                Style::new()
+                    .bg(crate::theme::base(ctx))
+                    .fg(crate::theme::text(ctx)),
+            )
             .title(format!("专辑 ({})", self.albums.len()));
         let inner = block.inner(area);
         block.render(area, buf);
@@ -624,6 +634,11 @@ impl DetailsPage {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Style::new().fg(crate::theme::border(ctx)))
+            .style(
+                Style::new()
+                    .bg(crate::theme::base(ctx))
+                    .fg(crate::theme::text(ctx)),
+            )
             .title(format!("歌曲 ({})", self.songs.len()));
         let inner = block.inner(area);
         block.render(area, buf);
