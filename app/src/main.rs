@@ -1243,6 +1243,39 @@ fn copy_text_to_clipboard(ctx: &AppContext, label: &str, text: &str) {
     }
 }
 
+fn normalize_local_path(path: &std::path::Path) -> std::path::PathBuf {
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = canonical.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(stripped) => std::path::PathBuf::from(stripped),
+        None => canonical,
+    }
+}
+
+fn reveal_in_file_manager(path: &std::path::Path, ctx: &AppContext) {
+    let path = normalize_local_path(path);
+    #[cfg(target_os = "windows")]
+    let result = {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer")
+            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .spawn()
+    };
+    #[cfg(target_os = "macos")]
+    let result = std::process::Command::new("open")
+        .arg("-R")
+        .arg(&path)
+        .spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let result = std::process::Command::new("xdg-open")
+        .arg(path.parent().unwrap_or(&path))
+        .spawn();
+    match result {
+        Ok(_) => ctx.notify(Notification::success("已在文件管理器中定位")),
+        Err(error) => ctx.notify(Notification::error(format!("打开文件管理器失败：{error}"))),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn execute_song_menu_action(
     action: SongMenuAction,
@@ -1398,6 +1431,23 @@ fn execute_song_menu_action(
         }
         SongMenuAction::CopyAlbum => {
             copy_text_to_clipboard(ctx, "专辑名", &menu.song().album_name);
+            AppAction::None
+        }
+        SongMenuAction::CopyFilePath => {
+            match &menu.song().file_path {
+                Some(path) => {
+                    let path = normalize_local_path(path);
+                    copy_text_to_clipboard(ctx, "文件路径", &path.display().to_string());
+                }
+                None => ctx.notify(Notification::info("这首歌没有本地文件路径")),
+            }
+            AppAction::None
+        }
+        SongMenuAction::OpenFileLocation => {
+            match &menu.song().file_path {
+                Some(path) => reveal_in_file_manager(path, ctx),
+                None => ctx.notify(Notification::info("这首歌没有本地文件路径")),
+            }
             AppAction::None
         }
         SongMenuAction::ViewArtist(artist_name) => match menu.songs().get(menu.index()) {

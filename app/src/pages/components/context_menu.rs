@@ -44,6 +44,8 @@ pub enum SongMenuAction {
     CopySongName,
     CopyArtist,
     CopyAlbum,
+    CopyFilePath,
+    OpenFileLocation,
 }
 
 /// 表头右键菜单的动作。
@@ -376,18 +378,28 @@ impl SongContextMenu {
             },
             SongMenuAction::ToggleFavorite,
         ));
+        let song = &songs[index];
+        let mut copy_items = vec![
+            MenuItem::new("复制歌曲名".to_string(), SongMenuAction::CopySongName),
+            MenuItem::new("复制歌手名".to_string(), SongMenuAction::CopyArtist),
+            MenuItem::new("复制专辑名".to_string(), SongMenuAction::CopyAlbum),
+        ];
+        if song.file_path.is_some() {
+            copy_items.push(MenuItem::new(
+                "复制文件路径".to_string(),
+                SongMenuAction::CopyFilePath,
+            ));
+        }
         root_items.push(MenuItem::new(
             "复制信息...".to_string(),
-            submenu(
-                " 复制信息 ",
-                vec![
-                    MenuItem::new("复制歌曲名".to_string(), SongMenuAction::CopySongName),
-                    MenuItem::new("复制歌手名".to_string(), SongMenuAction::CopyArtist),
-                    MenuItem::new("复制专辑名".to_string(), SongMenuAction::CopyAlbum),
-                ],
-            ),
+            submenu(" 复制信息 ", copy_items),
         ));
-        let song = &songs[index];
+        if song.file_path.is_some() {
+            root_items.push(MenuItem::new(
+                "在文件管理器中显示".to_string(),
+                SongMenuAction::OpenFileLocation,
+            ));
+        }
         let artists = song
             .singer
             .split([',', '，', '、', '&', '＆'])
