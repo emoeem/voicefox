@@ -65,8 +65,8 @@ pub struct AppContext {
     pub local_scan_request_id: Arc<AtomicU64>,
     /// 配置延迟落盘：音量/播放控制等高频修改先标记，主循环稍后统一写盘
     config_dirty_since: Arc<std::sync::Mutex<Option<std::time::Instant>>>,
-    /// 打开中的歌手/专辑详情浮层；None 表示未打开。
-    pub details_page: Arc<std::sync::Mutex<Option<crate::pages::details::DetailsPage>>>,
+    /// 歌手/专辑详情导航栈：栈顶是当前展示页，Esc 逐级返回上一级。
+    pub details_stack: Arc<std::sync::Mutex<Vec<crate::pages::details::DetailsPage>>>,
     /// 当前进度所属的连续时间线，跳转会递增
     position_epoch: AtomicU64,
 
@@ -235,7 +235,7 @@ impl AppContext {
             mute_restore_volume: Arc::new(std::sync::atomic::AtomicU32::new(80)),
             local_scan_request_id: Arc::new(AtomicU64::new(0)),
             config_dirty_since: Arc::new(std::sync::Mutex::new(None)),
-            details_page: Arc::new(std::sync::Mutex::new(None)),
+            details_stack: Arc::new(std::sync::Mutex::new(Vec::new())),
             position_epoch: AtomicU64::new(0),
             config: std::sync::RwLock::new(config),
             config_path,

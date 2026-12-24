@@ -1230,6 +1230,52 @@ fn dispatch_menu_action(
     }
 }
 
+fn copy_text_to_clipboard(ctx: &AppContext, label: &str, text: &str) {
+    if text.trim().is_empty() {
+        ctx.notify(Notification::info(format!("没有可复制的{label}")));
+        return;
+    }
+    match arboard::Clipboard::new()
+        .and_then(|mut clipboard| clipboard.set_text(text.to_string()))
+    {
+        Ok(()) => ctx.notify(Notification::success(format!("已复制{label}"))),
+        Err(error) => ctx.notify(Notification::error(format!("复制失败：{error}"))),
+    }
+}
+
+fn normalize_local_path(path: &std::path::Path) -> std::path::PathBuf {
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = canonical.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(stripped) => std::path::PathBuf::from(stripped),
+        None => canonical,
+    }
+}
+
+fn reveal_in_file_manager(path: &std::path::Path, ctx: &AppContext) {
+    let path = normalize_local_path(path);
+    #[cfg(target_os = "windows")]
+    let result = {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer")
+            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .spawn()
+    };
+    #[cfg(target_os = "macos")]
+    let result = std::process::Command::new("open")
+        .arg("-R")
+        .arg(&path)
+        .spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let result = std::process::Command::new("xdg-open")
+        .arg(path.parent().unwrap_or(&path))
+        .spawn();
+    match result {
+        Ok(_) => ctx.notify(Notification::success("已在文件管理器中定位")),
+        Err(error) => ctx.notify(Notification::error(format!("打开文件管理器失败：{error}"))),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn execute_song_menu_action(
     action: SongMenuAction,
@@ -1375,6 +1421,35 @@ fn execute_song_menu_action(
             }
             AppAction::None
         }
+        SongMenuAction::CopySongName => {
+            copy_text_to_clipboard(ctx, "歌曲名", &menu.song().name);
+            AppAction::None
+        }
+        SongMenuAction::CopyArtist => {
+            copy_text_to_clipboard(ctx, "歌手名", &menu.song().singer);
+            AppAction::None
+        }
+        SongMenuAction::CopyAlbum => {
+            copy_text_to_clipboard(ctx, "专辑名", &menu.song().album_name);
+            AppAction::None
+        }
+        SongMenuAction::CopyFilePath => {
+            match &menu.song().file_path {
+                Some(path) => {
+                    let path = normalize_local_path(path);
+                    copy_text_to_clipboard(ctx, "文件路径", &path.display().to_string());
+                }
+                None => ctx.notify(Notification::info("这首歌没有本地文件路径")),
+            }
+            AppAction::None
+        }
+        SongMenuAction::OpenFileLocation => {
+            match &menu.song().file_path {
+                Some(path) => reveal_in_file_manager(path, ctx),
+                None => ctx.notify(Notification::info("这首歌没有本地文件路径")),
+            }
+            AppAction::None
+        }
         SongMenuAction::ViewArtist(artist_name) => match menu.songs().get(menu.index()) {
             Some(song) if !artist_name.trim().is_empty() => {
                 let mut artist_song = song.clone();
@@ -1405,6 +1480,59 @@ fn execute_song_menu_action(
         settings_page,
         search_seq,
     );
+}
+
+/// 在详情导航栈里按打开序号定位页面，供异步回填使用。
+/// 用户可能已经下钻或返回，不能假设结果仍属于栈顶。
+fn details_page_mut<'a>(
+    stack: &'a mut [pages::details::DetailsPage],
+    open_id: u64,
+) -> Option<&'a mut pages::details::DetailsPage> {
+    stack.iter_mut().find(|page| page.open_id() == open_id)
+}
+
+/// 打开详情浮层：在已有详情页内下钻时入栈保留上级；从普通页面打开则清空旧栈。
+fn push_details_page(ctx: &AppContext, page: pages::details::DetailsPage, from_details: bool) {
+    let mut guard = ctx.details_stack.lock().unwrap_or_else(|e| e.into_inner());
+    if !from_details {
+        guard.clear();
+    }
+    guard.push(page);
+}
+
+/// 歌手详情页左列选中了尚未缓存的在线专辑时，按需拉取该专辑曲目。
+/// 请求带页面打开序号与代次校验，避免旧响应覆盖后来选中的专辑。
+fn sync_details_album_songs(ctx: &AppContext, rt: &tokio::runtime::Runtime) {
+    let (open_id, request_id, album) = {
+        let mut guard = ctx.details_stack.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(page) = guard.last_mut() else {
+            return;
+        };
+        let Some(album) = page.wants_album_songs() else {
+            return;
+        };
+        let open_id = page.open_id();
+        let request_id = page.mark_album_loading();
+        (open_id, request_id, album)
+    };
+    let manager = Arc::clone(&ctx.source_manager);
+    let details = Arc::clone(&ctx.details_stack);
+    rt.spawn(async move {
+        let result = tokio::time::timeout(
+            Duration::from_secs(15),
+            manager.album_songs(&album, 0, 200),
+        )
+        .await;
+        let songs = match result {
+            Ok(Ok(result)) => Ok(result.items),
+            Ok(Err(error)) => Err(error.to_string()),
+            Err(_) => Err("加载专辑曲目超时".to_string()),
+        };
+        let mut guard = details.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(page) = details_page_mut(&mut guard, open_id) {
+            page.update_artist_album_songs(open_id, request_id, &album, songs);
+        }
+    });
 }
 
 fn main() -> anyhow::Result<()> {
@@ -2686,10 +2814,10 @@ fn run_app(
         // 高频配置修改（音量/播放控制）合并落盘
         ctx.flush_dirty_config();
 
-        // 歌手详情页滚动接近末尾时自动追加下一页
+        // 栈顶歌手详情页滚动接近末尾时自动追加下一页
         let spawn_more = {
-            let guard = ctx.details_page.lock().unwrap_or_else(|e| e.into_inner());
-            guard.as_ref().and_then(|page| {
+            let guard = ctx.details_stack.lock().unwrap_or_else(|e| e.into_inner());
+            guard.last().and_then(|page| {
                 if page.wants_more_songs() {
                     page.artist_target()
                         .map(|artist| (artist.clone(), page.songs_page() + 1))
@@ -2702,17 +2830,14 @@ fn run_app(
             // 记下这次翻页属于哪一次打开：只有歌手名对得上不够，同名歌手、或
             // 用户中途重新打开了同一个歌手，都会把旧结果接在新页面上。
             let open_id = {
-                let mut guard = ctx.details_page.lock().unwrap_or_else(|e| e.into_inner());
-                match guard.as_mut() {
-                    Some(page) => {
-                        page.mark_loading_more();
-                        Some(page.open_id())
-                    }
-                    None => None,
-                }
+                let mut guard = ctx.details_stack.lock().unwrap_or_else(|e| e.into_inner());
+                guard.last_mut().map(|page| {
+                    page.mark_loading_more();
+                    page.open_id()
+                })
             };
             let manager = Arc::clone(&ctx.source_manager);
-            let details = Arc::clone(&ctx.details_page);
+            let details = Arc::clone(&ctx.details_stack);
             rt.spawn(async move {
                 let albums = manager
                     .artist_albums(&artist, next_page, 100)
@@ -2724,14 +2849,11 @@ fn run_app(
                 )
                 .await;
                 let mut guard = details.lock().unwrap_or_else(|e| e.into_inner());
-                let Some(page) = guard.as_mut() else {
-                    return;
-                };
                 // 用户可能已切换到其他歌手/专辑，追加前校验目标：先看是不是同一次
                 // 打开，再看歌手名（同名歌手之间也能区分开）。
-                if open_id.is_none_or(|open_id| page.open_id() != open_id) {
+                let Some(page) = open_id.and_then(|id| details_page_mut(&mut guard, id)) else {
                     return;
-                }
+                };
                 if page
                     .artist_target()
                     .map(|a| a.name != artist.name)
@@ -3077,22 +3199,25 @@ fn run_app(
             }
 
             // 歌手/专辑详情浮层：打开时独占按键
-            if ctx
-                .details_page
+            if !ctx
+                .details_stack
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .is_some()
+                .is_empty()
             {
-                let action = ctx
-                    .details_page
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .as_mut()
-                    .expect("details page checked above")
-                    .handle_input(&key, &ctx, &kb_resolver);
+                let action = {
+                    let mut guard = ctx.details_stack.lock().unwrap_or_else(|e| e.into_inner());
+                    guard
+                        .last_mut()
+                        .expect("details stack checked above")
+                        .handle_input(&key, &ctx, &kb_resolver)
+                };
                 match action {
                     AppAction::GoBack => {
-                        *ctx.details_page.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                        ctx.details_stack
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .pop();
                     }
                     AppAction::SyncNetease | AppAction::SyncQq => {}
                     AppAction::None => {}
@@ -3106,6 +3231,7 @@ fn run_app(
                         &search_seq,
                     ),
                 }
+                sync_details_album_songs(&ctx, rt);
                 needs_render = true;
                 continue;
             }
@@ -3389,6 +3515,76 @@ fn run_app(
                                     "{message}，但保存失败: {error}"
                                 ))),
                             }
+                        }
+                        needs_render = true;
+                        continue;
+                    }
+                    Action::GlobalCopySongName if !text_input_active => {
+                        let song = ctx
+                            .current_song
+                            .read()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone();
+                        match song {
+                            Some(song) => copy_text_to_clipboard(&ctx, "歌曲名", &song.name),
+                            None => ctx.notify(Notification::info("当前没有歌曲")),
+                        }
+                        needs_render = true;
+                        continue;
+                    }
+                    Action::GlobalCopyArtist if !text_input_active => {
+                        let song = ctx
+                            .current_song
+                            .read()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone();
+                        match song {
+                            Some(song) => copy_text_to_clipboard(&ctx, "歌手名", &song.singer),
+                            None => ctx.notify(Notification::info("当前没有歌曲")),
+                        }
+                        needs_render = true;
+                        continue;
+                    }
+                    Action::GlobalCopyAlbum if !text_input_active => {
+                        let song = ctx
+                            .current_song
+                            .read()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone();
+                        match song {
+                            Some(song) => {
+                                copy_text_to_clipboard(&ctx, "专辑名", &song.album_name)
+                            }
+                            None => ctx.notify(Notification::info("当前没有歌曲")),
+                        }
+                        needs_render = true;
+                        continue;
+                    }
+                    Action::GlobalCopyFilePath if !text_input_active => {
+                        let song = ctx
+                            .current_song
+                            .read()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone();
+                        match song.and_then(|song| song.file_path) {
+                            Some(path) => {
+                                let path = normalize_local_path(&path);
+                                copy_text_to_clipboard(&ctx, "文件路径", &path.display().to_string());
+                            }
+                            None => ctx.notify(Notification::info("当前歌曲没有本地文件路径")),
+                        }
+                        needs_render = true;
+                        continue;
+                    }
+                    Action::GlobalOpenFileLocation if !text_input_active => {
+                        let song = ctx
+                            .current_song
+                            .read()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone();
+                        match song.and_then(|song| song.file_path) {
+                            Some(path) => reveal_in_file_manager(&path, &ctx),
+                            None => ctx.notify(Notification::info("当前歌曲没有本地文件路径")),
                         }
                         needs_render = true;
                         continue;
@@ -4173,26 +4369,29 @@ fn run_app(
                 needs_render = true;
                 continue;
             }
-            if ctx
-                .details_page
+            if !ctx
+                .details_stack
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .is_some()
+                .is_empty()
             {
                 // 详情页渲染在整屏上（见 draw_app），命中必须用同一矩形。
                 // 先把动作取出来再放开锁：双击返回的 PlaySong/ShowAlbumDetails
-                // 要交给 execute_action，而它可能替换详情页（自己再锁一次）。
+                // 要交给 execute_action，而它可能往栈里再压一层（自己再锁一次）。
                 let action = {
-                    let mut guard = ctx.details_page.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut guard = ctx.details_stack.lock().unwrap_or_else(|e| e.into_inner());
                     guard
-                        .as_mut()
+                        .last_mut()
                         .map(|page| page.handle_mouse(mouse, ui_areas.screen, &ctx, activate))
                         .unwrap_or(AppAction::None)
                 };
                 match action {
                     AppAction::None => {}
                     AppAction::GoBack => {
-                        *ctx.details_page.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                        ctx.details_stack
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .pop();
                     }
                     // 这一页的鼠标动作以前只认 GoBack，双击播放/进入专辑
                     // 都被这里静默丢掉了。
@@ -4206,6 +4405,7 @@ fn run_app(
                         &search_seq,
                     ),
                 }
+                sync_details_album_songs(&ctx, rt);
                 needs_render = true;
                 continue;
             }
@@ -5063,11 +5263,11 @@ fn draw_app(
             || song_menu.is_some()
             || help_page.is_some()
             || downloads_panel.is_open()
-            || ctx
-                .details_page
+            || !ctx
+                .details_stack
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .is_some();
+                .is_empty();
         let cursor_anchor = if overlay_covers_input {
             None
         } else {
@@ -5164,10 +5364,10 @@ fn draw_app(
             menu.render(content_area, frame.buffer_mut(), ctx);
         }
         if let Some(page) = ctx
-            .details_page
+            .details_stack
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .as_mut()
+            .last_mut()
         {
             use ratatui::widgets::{Clear, Widget};
             Clear.render(area, frame.buffer_mut());
@@ -5912,9 +6112,50 @@ fn execute_action(
             };
             let page = pages::details::DetailsPage::artist(artist.clone());
             let open_id = page.open_id();
-            *ctx.details_page.lock().unwrap_or_else(|e| e.into_inner()) = Some(page);
+            let from_details = !ctx
+                .details_stack
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty();
+            push_details_page(&ctx, page, from_details);
+            if song.source == SourceId::Local {
+                let artist_key = artist.name.to_lowercase();
+                let mut songs = Vec::new();
+                let mut albums = Vec::new();
+                let mut album_names = std::collections::HashSet::new();
+                for local in ctx.source_manager.local_source().all_songs() {
+                    let matched = local
+                        .singer
+                        .split([',', '，', '、', '&', '＆'])
+                        .map(str::trim)
+                        .any(|name| name.to_lowercase() == artist_key);
+                    if !matched {
+                        continue;
+                    }
+                    let album_name = local.album_name.trim();
+                    if !album_name.is_empty()
+                        && album_names.insert(album_name.to_lowercase())
+                    {
+                        albums.push(lx_core::model::playlist::Album {
+                            id: String::new(),
+                            name: album_name.to_string(),
+                            source: SourceId::Local,
+                            cover_url: local.cover_url.clone(),
+                            artist: artist.name.clone(),
+                        });
+                    }
+                    songs.push(local);
+                }
+                songs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+                albums.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+                let mut guard = ctx.details_stack.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(page) = details_page_mut(&mut guard, open_id) {
+                    page.set_artist_page(albums, songs, false);
+                }
+                return;
+            }
             let manager = Arc::clone(&ctx.source_manager);
-            let details = Arc::clone(&ctx.details_page);
+            let details = Arc::clone(&ctx.details_stack);
             rt.spawn(async move {
                 let albums = tokio::time::timeout(
                     Duration::from_secs(15),
@@ -5923,13 +6164,10 @@ fn execute_action(
                 .await;
                 let songs = manager.artist_songs(&artist, 0, 100).await;
                 let mut guard = details.lock().unwrap_or_else(|e| e.into_inner());
-                let Some(page) = guard.as_mut() else {
+                // 这中间用户可能已经开了别的歌手/专辑，结果只能填回自己那一页。
+                let Some(page) = details_page_mut(&mut guard, open_id) else {
                     return;
                 };
-                // 这中间用户可能已经开了别的歌手/专辑，结果只能填回自己那一页。
-                if page.open_id() != open_id {
-                    return;
-                }
                 match (albums, songs) {
                     (Ok(Ok(albums)), Ok(songs)) => {
                         page.set_artist_page(albums, songs.items, songs.has_more);
@@ -5946,9 +6184,31 @@ fn execute_action(
         AppAction::ShowAlbumDetails(album) => {
             let page = pages::details::DetailsPage::album(*album.clone());
             let open_id = page.open_id();
-            *ctx.details_page.lock().unwrap_or_else(|e| e.into_inner()) = Some(page);
+            let from_details = !ctx
+                .details_stack
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty();
+            push_details_page(&ctx, page, from_details);
+            // 本地歌曲没有在线专辑 ID，按专辑名在本地曲库中匹配同专辑曲目。
+            if album.source == SourceId::Local {
+                let album_name = album.name.trim().to_lowercase();
+                let mut songs: Vec<_> = ctx
+                    .source_manager
+                    .local_source()
+                    .all_songs()
+                    .into_iter()
+                    .filter(|song| song.album_name.trim().to_lowercase() == album_name)
+                    .collect();
+                songs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+                let mut guard = ctx.details_stack.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(page) = details_page_mut(&mut guard, open_id) {
+                    page.update_album(Ok(songs));
+                }
+                return;
+            }
             let manager = Arc::clone(&ctx.source_manager);
-            let details = Arc::clone(&ctx.details_page);
+            let details = Arc::clone(&ctx.details_stack);
             rt.spawn(async move {
                 let result = tokio::time::timeout(
                     Duration::from_secs(15),
@@ -5956,12 +6216,9 @@ fn execute_action(
                 )
                 .await;
                 let mut guard = details.lock().unwrap_or_else(|e| e.into_inner());
-                let Some(page) = guard.as_mut() else {
+                let Some(page) = details_page_mut(&mut guard, open_id) else {
                     return;
                 };
-                if page.open_id() != open_id {
-                    return;
-                }
                 match result {
                     Ok(Ok(result)) => page.update_album(Ok(result.items)),
                     Ok(Err(error)) => page.update_album(Err(error.to_string())),

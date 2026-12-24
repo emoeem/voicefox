@@ -5,6 +5,7 @@ use lx_core::events::{AppAction, InsertPosition, Notification};
 use lx_core::keybinding::KeybindingResolver;
 use lx_core::model::playlist::{Album, Artist};
 use lx_core::model::song::SongInfo;
+use lx_core::model::source::SourceId;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
 use ratatui::style::{Modifier, Style};
@@ -36,12 +37,22 @@ pub struct DetailsPage {
     open_id: u64,
     target: DetailsTarget,
     albums: Vec<Album>,
+    /// 歌手全部歌曲（分页累积）；左列选中「全部歌曲」时右列展示它。
+    all_songs: Vec<SongInfo>,
+    /// 右列当前展示的歌曲。
     songs: Vec<SongInfo>,
+    /// 在线专辑曲目的缓存，key 由 `album_key()` 生成。
+    album_cache: std::collections::HashMap<String, Vec<SongInfo>>,
     focus: DetailsFocus,
+    /// 左列下标：0 = 全部歌曲，1..=albums.len() 对应 albums[index - 1]。
     selected_album: usize,
     selected_song: usize,
     album_scroll: usize,
     song_scroll: usize,
+    /// 当前专辑曲目是否正在异步加载。
+    album_loading: bool,
+    /// 专辑曲目请求代次，防止旧响应覆盖新选中项。
+    album_request_id: u64,
     loading: bool,
     error: Option<String>,
     /// 歌手歌曲当前已加载的页码（从 0 开始）
@@ -52,18 +63,30 @@ pub struct DetailsPage {
     loading_more: bool,
 }
 
+fn album_key(album: &Album) -> String {
+    if album.id.trim().is_empty() {
+        format!("{:?}:name:{}", album.source, album.name.trim().to_lowercase())
+    } else {
+        format!("{:?}:{}", album.source, album.id)
+    }
+}
+
 impl DetailsPage {
     pub fn artist(artist: Artist) -> Self {
         Self {
             open_id: next_open_id(),
             target: DetailsTarget::Artist(artist),
             albums: Vec::new(),
+            all_songs: Vec::new(),
             songs: Vec::new(),
+            album_cache: std::collections::HashMap::new(),
             focus: DetailsFocus::Albums,
             selected_album: 0,
             selected_song: 0,
             album_scroll: 0,
             song_scroll: 0,
+            album_loading: false,
+            album_request_id: 0,
             loading: true,
             error: None,
             songs_page: 0,
@@ -77,12 +100,16 @@ impl DetailsPage {
             open_id: next_open_id(),
             target: DetailsTarget::Album(album),
             albums: Vec::new(),
+            all_songs: Vec::new(),
             songs: Vec::new(),
+            album_cache: std::collections::HashMap::new(),
             focus: DetailsFocus::Songs,
             selected_album: 0,
             selected_song: 0,
             album_scroll: 0,
             song_scroll: 0,
+            album_loading: false,
+            album_request_id: 0,
             loading: true,
             error: None,
             songs_page: 0,
@@ -110,25 +137,84 @@ impl DetailsPage {
     }
 
     /// 滚动位置接近末尾且还有下一页时返回 true，由主循环触发追加加载。
+    /// 只有左列选中「全部歌曲」时才给歌手歌曲翻页，浏览专辑曲目不触发。
     pub fn wants_more_songs(&self) -> bool {
         !self.loading
             && !self.loading_more
+            && !self.album_loading
+            && self.selected_album == 0
             && self.has_more
             && self.selected_song + 20 >= self.songs.len()
+    }
+
+    /// 左列选中了尚未缓存的在线专辑时，返回需要拉取曲目的专辑。
+    pub fn wants_album_songs(&self) -> Option<Album> {
+        if !matches!(self.target, DetailsTarget::Artist(ref artist) if artist.source != SourceId::Local)
+            || self.loading
+            || self.album_loading
+            || self.selected_album == 0
+        {
+            return None;
+        }
+        let album = self.albums.get(self.selected_album - 1)?;
+        (!self.album_cache.contains_key(&album_key(album))).then(|| album.clone())
+    }
+
+    /// 标记专辑曲目开始加载，返回本次请求代次。
+    pub fn mark_album_loading(&mut self) -> u64 {
+        self.album_loading = true;
+        self.album_request_id += 1;
+        self.album_request_id
+    }
+
+    /// 在线专辑曲目回填；代次或选中项已变化则丢弃，防止旧响应覆盖新页面。
+    pub fn update_artist_album_songs(
+        &mut self,
+        open_id: u64,
+        request_id: u64,
+        album: &Album,
+        songs: Result<Vec<SongInfo>, String>,
+    ) {
+        self.album_loading = false;
+        if self.open_id != open_id || self.album_request_id != request_id {
+            return;
+        }
+        let key = album_key(album);
+        match songs {
+            Ok(songs) => {
+                self.album_cache.insert(key.clone(), songs);
+                if self.selected_album > 0
+                    && self.albums.get(self.selected_album - 1).is_some_and(|a| album_key(a) == key)
+                {
+                    self.songs = self.album_cache[&key].clone();
+                    self.error = None;
+                    self.selected_song = 0;
+                    self.song_scroll = 0;
+                }
+            }
+            Err(error) => {
+                if self.selected_album > 0
+                    && self.albums.get(self.selected_album - 1).is_some_and(|a| album_key(a) == key)
+                {
+                    self.error = Some(error);
+                }
+            }
+        }
     }
 
     /// 首屏数据写入（第 0 页）。
     pub fn set_artist_page(&mut self, albums: Vec<Album>, songs: Vec<SongInfo>, has_more: bool) {
         self.albums = albums;
-        self.songs = songs;
+        self.all_songs = songs;
         self.has_more = has_more;
         self.loading = false;
-        self.error = if self.songs.is_empty() && self.albums.is_empty() {
+        self.error = if self.all_songs.is_empty() && self.albums.is_empty() {
             Some("未找到该歌手的歌曲".to_string())
         } else {
             None
         };
         self.clamp_selection();
+        self.sync_right_pane();
     }
 
     /// 下一页加载失败时停止自动分页，避免主循环高频重试。
@@ -150,13 +236,13 @@ impl DetailsPage {
         // 每页还各占一次请求和一个全屏重绘。
         self.has_more = has_more && !songs.is_empty();
         let mut seen: std::collections::HashSet<(String, _)> = self
-            .songs
+            .all_songs
             .iter()
             .map(|song| (song.id.clone(), song.source))
             .collect();
         for song in songs {
             if seen.insert((song.id.clone(), song.source)) {
-                self.songs.push(song);
+                self.all_songs.push(song);
             }
         }
         let mut album_keys: std::collections::HashSet<String> =
@@ -167,6 +253,9 @@ impl DetailsPage {
             }
         }
         self.clamp_selection();
+        if self.selected_album == 0 {
+            self.songs = self.all_songs.clone();
+        }
     }
 
     pub fn update_album(&mut self, songs: Result<Vec<SongInfo>, String>) {
@@ -184,6 +273,7 @@ impl DetailsPage {
         self.loading = false;
         self.error = Some(error);
         self.albums.clear();
+        self.all_songs.clear();
         self.songs.clear();
         self.clamp_selection();
     }
@@ -288,60 +378,47 @@ impl DetailsPage {
         _ctx: &AppContext,
         activate: bool,
     ) -> AppAction {
-        // 与外框渲染共用同一内缩：以前命中直接用未内缩的 area，
-        // 于是点击整体偏移 1 行 1 列。
+        // 命中区域必须与渲染共用同一套内缩：左列去掉面板边框，
+        // 右列再去掉表头行，否则点击/滚动会整体错位 1～2 行。
         let chunks = self.content_chunks(Self::content_area(area));
+        let albums = Self::album_list_area(chunks.albums);
+        let songs = Self::song_list_area(chunks.songs);
         match event.kind {
             MouseEventKind::ScrollUp => {
-                if chunks
-                    .songs
-                    .contains(Position::new(event.column, event.row))
-                {
+                if songs.contains(Position::new(event.column, event.row)) {
                     self.selected_song = self.selected_song.saturating_sub(1);
-                    self.ensure_song_visible(chunks.songs);
-                } else if chunks
-                    .albums
-                    .contains(Position::new(event.column, event.row))
-                {
-                    self.selected_album = self.selected_album.saturating_sub(1);
-                    self.ensure_album_visible(chunks.albums);
+                    self.ensure_song_visible(songs);
+                } else if albums.contains(Position::new(event.column, event.row)) {
+                    self.set_selected_album(self.selected_album.saturating_sub(1));
+                    self.ensure_album_visible(albums);
                 }
             }
             MouseEventKind::ScrollDown => {
-                if chunks
-                    .songs
-                    .contains(Position::new(event.column, event.row))
-                {
+                if songs.contains(Position::new(event.column, event.row)) {
                     self.selected_song =
                         (self.selected_song + 1).min(self.songs.len().saturating_sub(1));
-                    self.ensure_song_visible(chunks.songs);
-                } else if chunks
-                    .albums
-                    .contains(Position::new(event.column, event.row))
-                {
-                    self.selected_album =
-                        (self.selected_album + 1).min(self.albums.len().saturating_sub(1));
-                    self.ensure_album_visible(chunks.albums);
+                    self.ensure_song_visible(songs);
+                } else if albums.contains(Position::new(event.column, event.row)) {
+                    self.set_selected_album(
+                        (self.selected_album + 1).min(self.album_items_len().saturating_sub(1)),
+                    );
+                    self.ensure_album_visible(albums);
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 let position = Position::new(event.column, event.row);
-                if let Some(index) =
-                    self.row_at(chunks.songs, position, self.song_scroll, self.songs.len())
+                if let Some(index) = self.row_at(songs, position, self.song_scroll, self.songs.len())
                 {
                     self.focus = DetailsFocus::Songs;
                     self.selected_song = index;
                     if activate {
                         return self.activate();
                     }
-                } else if let Some(index) = self.row_at(
-                    chunks.albums,
-                    position,
-                    self.album_scroll,
-                    self.albums.len(),
-                ) {
+                } else if let Some(index) =
+                    self.row_at(albums, position, self.album_scroll, self.album_items_len())
+                {
                     self.focus = DetailsFocus::Albums;
-                    self.selected_album = index;
+                    self.set_selected_album(index);
                     if activate {
                         return self.activate();
                     }
@@ -366,6 +443,11 @@ impl DetailsPage {
         let outer = Block::default()
             .borders(Borders::ALL)
             .border_style(Style::new().fg(crate::theme::border(ctx)))
+            .style(
+                Style::new()
+                    .bg(crate::theme::base(ctx))
+                    .fg(crate::theme::text(ctx)),
+            )
             .title(title);
         let inner = Self::content_area(area);
         outer.render(area, buf);
@@ -397,7 +479,7 @@ impl DetailsPage {
         }
     }
 
-    fn activate(&self) -> AppAction {
+    fn activate(&mut self) -> AppAction {
         match self.focus {
             DetailsFocus::Songs => {
                 if self.songs.get(self.selected_song).is_some() {
@@ -409,11 +491,17 @@ impl DetailsPage {
                     AppAction::None
                 }
             }
-            DetailsFocus::Albums => self
-                .albums
-                .get(self.selected_album)
-                .map(|album| AppAction::ShowAlbumDetails(Box::new(album.clone())))
-                .unwrap_or(AppAction::None),
+            DetailsFocus::Albums => {
+                if self.selected_album == 0 {
+                    self.focus = DetailsFocus::Songs;
+                    AppAction::None
+                } else {
+                    self.albums
+                        .get(self.selected_album - 1)
+                        .map(|album| AppAction::ShowAlbumDetails(Box::new(album.clone())))
+                        .unwrap_or(AppAction::None)
+                }
+            }
         }
     }
 
@@ -468,78 +556,79 @@ impl DetailsPage {
         };
     }
 
-    fn move_up(&mut self, ctx: &AppContext) {
-        match self.focus {
-            DetailsFocus::Albums => {
-                self.selected_album = self.selected_album.saturating_sub(1);
-            }
-            DetailsFocus::Songs => {
-                self.selected_song = self.selected_song.saturating_sub(1);
-            }
-        }
-        self.wrap_selection(ctx, false);
-    }
-
-    fn move_down(&mut self, ctx: &AppContext) {
-        match self.focus {
-            DetailsFocus::Albums => {
-                self.selected_album =
-                    (self.selected_album + 1).min(self.albums.len().saturating_sub(1));
-            }
-            DetailsFocus::Songs => {
-                self.selected_song =
-                    (self.selected_song + 1).min(self.songs.len().saturating_sub(1));
-            }
-        }
-        self.wrap_selection(ctx, true);
-    }
-
-    fn wrap_selection(&mut self, ctx: &AppContext, down: bool) {
-        if !ctx
-            .config
+    fn wrap_navigation(ctx: &AppContext) -> bool {
+        ctx.config
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .ui
             .wrap_navigation
-        {
-            return;
-        }
+    }
+
+    fn move_up(&mut self, ctx: &AppContext) {
+        let wrap = Self::wrap_navigation(ctx);
         match self.focus {
-            DetailsFocus::Albums if self.albums.is_empty() => {}
-            DetailsFocus::Albums if down && self.selected_album + 1 >= self.albums.len() => {
-                self.selected_album = 0;
+            DetailsFocus::Albums => {
+                let len = self.album_items_len();
+                if wrap && len > 1 && self.selected_album == 0 {
+                    self.set_selected_album(len - 1);
+                } else {
+                    self.set_selected_album(self.selected_album.saturating_sub(1));
+                }
             }
-            DetailsFocus::Albums if !down && self.selected_album == 0 => {
-                self.selected_album = self.albums.len() - 1;
+            DetailsFocus::Songs => {
+                let len = self.songs.len();
+                if wrap && len > 1 && self.selected_song == 0 {
+                    self.selected_song = len - 1;
+                } else {
+                    self.selected_song = self.selected_song.saturating_sub(1);
+                }
             }
-            DetailsFocus::Songs if self.songs.is_empty() => {}
-            DetailsFocus::Songs if down && self.selected_song + 1 >= self.songs.len() => {
-                self.selected_song = 0;
+        }
+    }
+
+    fn move_down(&mut self, ctx: &AppContext) {
+        let wrap = Self::wrap_navigation(ctx);
+        match self.focus {
+            DetailsFocus::Albums => {
+                let len = self.album_items_len();
+                if wrap && len > 0 && self.selected_album + 1 >= len {
+                    self.set_selected_album(0);
+                } else {
+                    self.set_selected_album((self.selected_album + 1).min(len.saturating_sub(1)));
+                }
             }
-            DetailsFocus::Songs if !down && self.selected_song == 0 => {
-                self.selected_song = self.songs.len() - 1;
+            DetailsFocus::Songs => {
+                let len = self.songs.len();
+                if wrap && len > 0 && self.selected_song + 1 >= len {
+                    self.selected_song = 0;
+                } else {
+                    self.selected_song = (self.selected_song + 1).min(len.saturating_sub(1));
+                }
             }
-            _ => {}
         }
     }
 
     fn select_first(&mut self) {
         match self.focus {
-            DetailsFocus::Albums => self.selected_album = 0,
+            DetailsFocus::Albums => self.set_selected_album(0),
             DetailsFocus::Songs => self.selected_song = 0,
         }
     }
 
     fn select_last(&mut self) {
         match self.focus {
-            DetailsFocus::Albums => self.selected_album = self.albums.len().saturating_sub(1),
+            DetailsFocus::Albums => {
+                self.set_selected_album(self.album_items_len().saturating_sub(1))
+            }
             DetailsFocus::Songs => self.selected_song = self.songs.len().saturating_sub(1),
         }
     }
 
     fn page_up(&mut self, step: usize) {
         match self.focus {
-            DetailsFocus::Albums => self.selected_album = self.selected_album.saturating_sub(step),
+            DetailsFocus::Albums => {
+                self.set_selected_album(self.selected_album.saturating_sub(step))
+            }
             DetailsFocus::Songs => self.selected_song = self.selected_song.saturating_sub(step),
         }
     }
@@ -547,8 +636,9 @@ impl DetailsPage {
     fn page_down(&mut self, step: usize) {
         match self.focus {
             DetailsFocus::Albums => {
-                self.selected_album =
-                    (self.selected_album + step).min(self.albums.len().saturating_sub(1));
+                self.set_selected_album(
+                    (self.selected_album + step).min(self.album_items_len().saturating_sub(1)),
+                );
             }
             DetailsFocus::Songs => {
                 self.selected_song =
@@ -557,14 +647,90 @@ impl DetailsPage {
         }
     }
 
+    /// 左列条目数：1 个「全部歌曲」+ 专辑数（仅歌手页有左列）。
+    fn album_items_len(&self) -> usize {
+        match self.target {
+            DetailsTarget::Artist(_) => 1 + self.albums.len(),
+            DetailsTarget::Album(_) => 0,
+        }
+    }
+
+    /// 统一修改左列选中项：变化时同步右列歌曲与滚动位置。
+    fn set_selected_album(&mut self, index: usize) {
+        let next = index.min(self.album_items_len().saturating_sub(1));
+        if next != self.selected_album {
+            self.selected_album = next;
+            self.sync_right_pane();
+        }
+    }
+
+    /// 左列选中项变化时刷新右列内容。
+    fn sync_right_pane(&mut self) {
+        let DetailsTarget::Artist(ref artist) = self.target else {
+            return;
+        };
+        self.selected_song = 0;
+        self.song_scroll = 0;
+        if self.selected_album == 0 {
+            self.songs = self.all_songs.clone();
+            self.error = if self.all_songs.is_empty() && !self.loading {
+                Some("未找到该歌手的歌曲".to_string())
+            } else {
+                None
+            };
+            return;
+        }
+        let Some(album) = self.albums.get(self.selected_album - 1) else {
+            self.songs.clear();
+            return;
+        };
+        if artist.source == SourceId::Local {
+            // 本地歌手的全部歌曲已在内存里，按专辑名直接分组，无需异步请求。
+            let name = album.name.trim().to_lowercase();
+            self.songs = self
+                .all_songs
+                .iter()
+                .filter(|song| song.album_name.trim().to_lowercase() == name)
+                .cloned()
+                .collect();
+            self.error = if self.songs.is_empty() {
+                Some("未找到该专辑的曲目".to_string())
+            } else {
+                None
+            };
+        } else if let Some(cached) = self.album_cache.get(&album_key(album)) {
+            self.songs = cached.clone();
+            self.error = None;
+        } else {
+            self.songs.clear();
+            self.error = None;
+        }
+    }
+
     fn clamp_selection(&mut self) {
-        self.selected_album = self.selected_album.min(self.albums.len().saturating_sub(1));
+        self.set_selected_album(self.selected_album);
         self.selected_song = self.selected_song.min(self.songs.len().saturating_sub(1));
     }
 
     /// 详情页外框的内缩区域。**渲染与鼠标命中必须都经由它**。
     fn content_area(area: Rect) -> Rect {
         Block::default().borders(Borders::ALL).inner(area)
+    }
+
+    /// 左列条目区（去掉面板边框），渲染与鼠标命中共用。
+    fn album_list_area(area: Rect) -> Rect {
+        Block::default().borders(Borders::ALL).inner(area)
+    }
+
+    /// 右列歌曲行区（去掉面板边框与表头行），渲染与鼠标命中共用。
+    fn song_list_area(area: Rect) -> Rect {
+        let inner = Self::album_list_area(area);
+        Rect::new(
+            inner.x,
+            inner.y + 1,
+            inner.width,
+            inner.height.saturating_sub(1),
+        )
     }
 
     fn content_chunks(&self, area: Rect) -> DetailsChunks {
@@ -585,25 +751,36 @@ impl DetailsPage {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Style::new().fg(crate::theme::border(ctx)))
+            .style(
+                Style::new()
+                    .bg(crate::theme::base(ctx))
+                    .fg(crate::theme::text(ctx)),
+            )
             .title(format!("专辑 ({})", self.albums.len()));
-        let inner = block.inner(area);
+        let inner = Self::album_list_area(area);
         block.render(area, buf);
-        if self.albums.is_empty() {
-            Paragraph::new("暂无专辑")
-                .style(Style::new().fg(crate::theme::muted(ctx)))
-                .render(inner, buf);
+        if inner.height == 0 {
             return;
         }
         self.ensure_album_visible(inner);
-        for index in
-            self.album_scroll..(self.album_scroll + inner.height as usize).min(self.albums.len())
+        for index in self
+            .album_scroll
+            ..(self.album_scroll + inner.height as usize).min(self.album_items_len())
         {
-            let album = &self.albums[index];
-            let text = truncate(&format!("{} · {}", album.name, album.artist), inner.width);
+            let text = if index == 0 {
+                format!("全部歌曲 ({})", self.all_songs.len())
+            } else {
+                let album = &self.albums[index - 1];
+                truncate(&format!("{} · {}", album.name, album.artist), inner.width)
+            };
             let style = if self.focus == DetailsFocus::Albums && index == self.selected_album {
                 Style::new()
                     .bg(crate::theme::accent(ctx))
                     .fg(crate::theme::selection_fg(ctx))
+                    .add_modifier(Modifier::BOLD)
+            } else if index == 0 {
+                Style::new()
+                    .fg(crate::theme::accent(ctx))
                     .add_modifier(Modifier::BOLD)
             } else {
                 Style::new().fg(crate::theme::text(ctx))
@@ -624,10 +801,28 @@ impl DetailsPage {
         let block = Block::default()
             .borders(Borders::ALL)
             .border_style(Style::new().fg(crate::theme::border(ctx)))
-            .title(format!("歌曲 ({})", self.songs.len()));
+            .style(
+                Style::new()
+                    .bg(crate::theme::base(ctx))
+                    .fg(crate::theme::text(ctx)),
+            )
+            .title(if self.selected_album == 0 {
+                format!("全部歌曲 ({})", self.songs.len())
+            } else {
+                self.albums
+                    .get(self.selected_album - 1)
+                    .map(|album| format!("{} ({})", truncate(&album.name, 40), self.songs.len()))
+                    .unwrap_or_else(|| format!("歌曲 ({})", self.songs.len()))
+            });
         let inner = block.inner(area);
         block.render(area, buf);
         if inner.height < 2 {
+            return;
+        }
+        if self.album_loading {
+            Paragraph::new("正在加载专辑曲目...")
+                .style(Style::new().fg(crate::theme::muted(ctx)))
+                .render(inner, buf);
             return;
         }
         if self.songs.is_empty() {
@@ -641,12 +836,7 @@ impl DetailsPage {
             super::components::song_table::TablePalette::from_theme(ctx),
         )
         .render(Rect::new(inner.x, inner.y, inner.width, 1), buf);
-        let list_area = Rect::new(
-            inner.x,
-            inner.y + 1,
-            inner.width,
-            inner.height.saturating_sub(1),
-        );
+        let list_area = Self::song_list_area(area);
         self.ensure_song_visible(list_area);
         for index in
             self.song_scroll..(self.song_scroll + list_area.height as usize).min(self.songs.len())
@@ -686,7 +876,7 @@ impl DetailsPage {
         }
         self.album_scroll = self
             .album_scroll
-            .min(self.albums.len().saturating_sub(visible));
+            .min(self.album_items_len().saturating_sub(visible));
     }
 
     fn ensure_song_visible(&mut self, area: Rect) {
@@ -701,7 +891,7 @@ impl DetailsPage {
             .min(self.songs.len().saturating_sub(visible));
     }
 
-    /// `len` 由调用方传入：歌曲区传 `songs.len()`，专辑区传 `albums.len()`，
+    /// `len` 由调用方传入：歌曲区传 `songs.len()`，左列传 `album_items_len()`，
     /// 两个列表长度不同时才不会互相错判边界。
     fn row_at(&self, area: Rect, position: Position, scroll: usize, len: usize) -> Option<usize> {
         if !area.contains(position) {
