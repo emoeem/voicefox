@@ -378,59 +378,45 @@ impl DetailsPage {
         _ctx: &AppContext,
         activate: bool,
     ) -> AppAction {
-        // 与外框渲染共用同一内缩：以前命中直接用未内缩的 area，
-        // 于是点击整体偏移 1 行 1 列。
+        // 命中区域必须与渲染共用同一套内缩：左列去掉面板边框，
+        // 右列再去掉表头行，否则点击/滚动会整体错位 1～2 行。
         let chunks = self.content_chunks(Self::content_area(area));
+        let albums = Self::album_list_area(chunks.albums);
+        let songs = Self::song_list_area(chunks.songs);
         match event.kind {
             MouseEventKind::ScrollUp => {
-                if chunks
-                    .songs
-                    .contains(Position::new(event.column, event.row))
-                {
+                if songs.contains(Position::new(event.column, event.row)) {
                     self.selected_song = self.selected_song.saturating_sub(1);
-                    self.ensure_song_visible(chunks.songs);
-                } else if chunks
-                    .albums
-                    .contains(Position::new(event.column, event.row))
-                {
+                    self.ensure_song_visible(songs);
+                } else if albums.contains(Position::new(event.column, event.row)) {
                     self.set_selected_album(self.selected_album.saturating_sub(1));
-                    self.ensure_album_visible(chunks.albums);
+                    self.ensure_album_visible(albums);
                 }
             }
             MouseEventKind::ScrollDown => {
-                if chunks
-                    .songs
-                    .contains(Position::new(event.column, event.row))
-                {
+                if songs.contains(Position::new(event.column, event.row)) {
                     self.selected_song =
                         (self.selected_song + 1).min(self.songs.len().saturating_sub(1));
-                    self.ensure_song_visible(chunks.songs);
-                } else if chunks
-                    .albums
-                    .contains(Position::new(event.column, event.row))
-                {
+                    self.ensure_song_visible(songs);
+                } else if albums.contains(Position::new(event.column, event.row)) {
                     self.set_selected_album(
                         (self.selected_album + 1).min(self.album_items_len().saturating_sub(1)),
                     );
-                    self.ensure_album_visible(chunks.albums);
+                    self.ensure_album_visible(albums);
                 }
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 let position = Position::new(event.column, event.row);
-                if let Some(index) =
-                    self.row_at(chunks.songs, position, self.song_scroll, self.songs.len())
+                if let Some(index) = self.row_at(songs, position, self.song_scroll, self.songs.len())
                 {
                     self.focus = DetailsFocus::Songs;
                     self.selected_song = index;
                     if activate {
                         return self.activate();
                     }
-                } else if let Some(index) = self.row_at(
-                    chunks.albums,
-                    position,
-                    self.album_scroll,
-                    self.album_items_len(),
-                ) {
+                } else if let Some(index) =
+                    self.row_at(albums, position, self.album_scroll, self.album_items_len())
+                {
                     self.focus = DetailsFocus::Albums;
                     self.set_selected_album(index);
                     if activate {
@@ -731,6 +717,22 @@ impl DetailsPage {
         Block::default().borders(Borders::ALL).inner(area)
     }
 
+    /// 左列条目区（去掉面板边框），渲染与鼠标命中共用。
+    fn album_list_area(area: Rect) -> Rect {
+        Block::default().borders(Borders::ALL).inner(area)
+    }
+
+    /// 右列歌曲行区（去掉面板边框与表头行），渲染与鼠标命中共用。
+    fn song_list_area(area: Rect) -> Rect {
+        let inner = Self::album_list_area(area);
+        Rect::new(
+            inner.x,
+            inner.y + 1,
+            inner.width,
+            inner.height.saturating_sub(1),
+        )
+    }
+
     fn content_chunks(&self, area: Rect) -> DetailsChunks {
         if matches!(self.target, DetailsTarget::Album(_)) {
             return DetailsChunks {
@@ -755,7 +757,7 @@ impl DetailsPage {
                     .fg(crate::theme::text(ctx)),
             )
             .title(format!("专辑 ({})", self.albums.len()));
-        let inner = block.inner(area);
+        let inner = Self::album_list_area(area);
         block.render(area, buf);
         if inner.height == 0 {
             return;
@@ -834,12 +836,7 @@ impl DetailsPage {
             super::components::song_table::TablePalette::from_theme(ctx),
         )
         .render(Rect::new(inner.x, inner.y, inner.width, 1), buf);
-        let list_area = Rect::new(
-            inner.x,
-            inner.y + 1,
-            inner.width,
-            inner.height.saturating_sub(1),
-        );
+        let list_area = Self::song_list_area(area);
         self.ensure_song_visible(list_area);
         for index in
             self.song_scroll..(self.song_scroll + list_area.height as usize).min(self.songs.len())
@@ -894,7 +891,7 @@ impl DetailsPage {
             .min(self.songs.len().saturating_sub(visible));
     }
 
-    /// `len` 由调用方传入：歌曲区传 `songs.len()`，专辑区传 `albums.len()`，
+    /// `len` 由调用方传入：歌曲区传 `songs.len()`，左列传 `album_items_len()`，
     /// 两个列表长度不同时才不会互相错判边界。
     fn row_at(&self, area: Rect, position: Position, scroll: usize, len: usize) -> Option<usize> {
         if !area.contains(position) {
