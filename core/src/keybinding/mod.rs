@@ -67,6 +67,10 @@ pub enum Action {
     GlobalCopyArtist,
     /// 复制当前专辑名到剪贴板（Alt+A）
     GlobalCopyAlbum,
+    /// 复制当前歌曲文件路径到剪贴板（Alt+P）
+    GlobalCopyFilePath,
+    /// 在文件管理器中显示当前歌曲（Alt+O）
+    GlobalOpenFileLocation,
 
     // --- 通用列表动作（多个页面共用） ---
     /// 选择上一项
@@ -199,6 +203,8 @@ impl Action {
             Action::GlobalCopySongName => "复制当前歌曲名",
             Action::GlobalCopyArtist => "复制当前歌手名",
             Action::GlobalCopyAlbum => "复制当前专辑名",
+            Action::GlobalCopyFilePath => "复制当前歌曲文件路径",
+            Action::GlobalOpenFileLocation => "在文件管理器中显示当前歌曲",
             Action::ListSelectUp => "选择上一项",
             Action::ListSelectDown => "选择下一项",
             Action::ListSelectFirst => "跳到第一项",
@@ -247,7 +253,7 @@ impl Action {
     }
 
     /// 动作的规范展示顺序，帮助浮层按此排序。
-    pub const ALL: [Action; 66] = [
+    pub const ALL: [Action; 68] = [
         Action::GlobalQuit,
         Action::GlobalPlayPause,
         Action::GlobalNextTrack,
@@ -270,6 +276,8 @@ impl Action {
         Action::GlobalCopySongName,
         Action::GlobalCopyArtist,
         Action::GlobalCopyAlbum,
+        Action::GlobalCopyFilePath,
+        Action::GlobalOpenFileLocation,
         Action::ListSelectUp,
         Action::ListSelectDown,
         Action::ListSelectFirst,
@@ -503,6 +511,8 @@ fn default_global_bindings() -> HashMap<Action, String> {
     m.insert(Action::GlobalCopySongName, "Alt+c".to_string());
     m.insert(Action::GlobalCopyArtist, "Alt+s".to_string());
     m.insert(Action::GlobalCopyAlbum, "Alt+a".to_string());
+    m.insert(Action::GlobalCopyFilePath, "Alt+p".to_string());
+    m.insert(Action::GlobalOpenFileLocation, "Alt+o".to_string());
     m
 }
 

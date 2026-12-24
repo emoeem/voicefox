@@ -3509,6 +3509,35 @@ fn run_app(
                         needs_render = true;
                         continue;
                     }
+                    Action::GlobalCopyFilePath if !text_input_active => {
+                        let song = ctx
+                            .current_song
+                            .read()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone();
+                        match song.and_then(|song| song.file_path) {
+                            Some(path) => {
+                                let path = normalize_local_path(&path);
+                                copy_text_to_clipboard(&ctx, "文件路径", &path.display().to_string());
+                            }
+                            None => ctx.notify(Notification::info("当前歌曲没有本地文件路径")),
+                        }
+                        needs_render = true;
+                        continue;
+                    }
+                    Action::GlobalOpenFileLocation if !text_input_active => {
+                        let song = ctx
+                            .current_song
+                            .read()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone();
+                        match song.and_then(|song| song.file_path) {
+                            Some(path) => reveal_in_file_manager(&path, &ctx),
+                            None => ctx.notify(Notification::info("当前歌曲没有本地文件路径")),
+                        }
+                        needs_render = true;
+                        continue;
+                    }
                     Action::GlobalDownloadCurrent if !text_input_active => {
                         let song = ctx
                             .current_song
@@ -6029,6 +6058,44 @@ fn execute_action(
             let page = pages::details::DetailsPage::artist(artist.clone());
             let open_id = page.open_id();
             *ctx.details_page.lock().unwrap_or_else(|e| e.into_inner()) = Some(page);
+            if song.source == SourceId::Local {
+                let artist_key = artist.name.to_lowercase();
+                let mut songs = Vec::new();
+                let mut albums = Vec::new();
+                let mut album_names = std::collections::HashSet::new();
+                for local in ctx.source_manager.local_source().all_songs() {
+                    let matched = local
+                        .singer
+                        .split([',', '，', '、', '&', '＆'])
+                        .map(str::trim)
+                        .any(|name| name.to_lowercase() == artist_key);
+                    if !matched {
+                        continue;
+                    }
+                    let album_name = local.album_name.trim();
+                    if !album_name.is_empty()
+                        && album_names.insert(album_name.to_lowercase())
+                    {
+                        albums.push(lx_core::model::playlist::Album {
+                            id: String::new(),
+                            name: album_name.to_string(),
+                            source: SourceId::Local,
+                            cover_url: local.cover_url.clone(),
+                            artist: artist.name.clone(),
+                        });
+                    }
+                    songs.push(local);
+                }
+                songs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+                albums.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+                let mut guard = ctx.details_page.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(page) = guard.as_mut() {
+                    if page.open_id() == open_id {
+                        page.set_artist_page(albums, songs, false);
+                    }
+                }
+                return;
+            }
             let manager = Arc::clone(&ctx.source_manager);
             let details = Arc::clone(&ctx.details_page);
             rt.spawn(async move {
@@ -6063,6 +6130,25 @@ fn execute_action(
             let page = pages::details::DetailsPage::album(*album.clone());
             let open_id = page.open_id();
             *ctx.details_page.lock().unwrap_or_else(|e| e.into_inner()) = Some(page);
+            // 本地歌曲没有在线专辑 ID，按专辑名在本地曲库中匹配同专辑曲目。
+            if album.source == SourceId::Local {
+                let album_name = album.name.trim().to_lowercase();
+                let mut songs: Vec<_> = ctx
+                    .source_manager
+                    .local_source()
+                    .all_songs()
+                    .into_iter()
+                    .filter(|song| song.album_name.trim().to_lowercase() == album_name)
+                    .collect();
+                songs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+                let mut guard = ctx.details_page.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(page) = guard.as_mut() {
+                    if page.open_id() == open_id {
+                        page.update_album(Ok(songs));
+                    }
+                }
+                return;
+            }
             let manager = Arc::clone(&ctx.source_manager);
             let details = Arc::clone(&ctx.details_page);
             rt.spawn(async move {
